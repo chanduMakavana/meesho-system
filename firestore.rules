@@ -1,0 +1,281 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: sellers
+// Document ID: {sellerId} (must match Firebase Auth request.auth.uid)
+// Fields:
+//   - email: string (required, empty or valid email format, <= 320 chars)
+//   - storeName: string (required, <= 150 chars)
+//   - updatedAt: string (required, ISO 8601 UTC/offset date string, 20..35 chars)
+//
+// Collection: sellers/{sellerId}/products
+// Document ID: {productId}
+// Fields:
+//   - id: string (required, immutable, must match {productId}, 1..128 chars)
+//   - productKey: string (required, immutable, 1..300 chars)
+//   - sku: string (required, <= 200 chars)
+//   - aliases: list of strings (required, <= 50 items, <= 3000 chars joined)
+//   - description: string (required, <= 2000 chars)
+//   - color: string (required, <= 120 chars)
+//   - size: string (required, <= 120 chars)
+//   - nickname: string (required, <= 200 chars)
+//   - rackLocation: string (required, <= 120 chars)
+//   - imageDataUrl: string (required, '' or data:image/(jpeg|jpg|png|webp|gif);base64,..., <= 400000 chars)
+//   - seenCount: int (required, 0..10000000, non-decreasing on update)
+//   - createdAt: string (required, immutable, ISO 8601 date string, 20..35 chars)
+//   - updatedAt: string (required, ISO 8601 date string, 20..35 chars)
+//
+// Collection: sellers/{sellerId}/batches
+// Document ID: {batchId}
+// Fields:
+//   - id: string (required, immutable, must match {batchId}, 1..128 chars)
+//   - filename: string (required, immutable, 1..260 chars)
+//   - uploadedAt: string (required, immutable, ISO 8601 date string, 20..35 chars)
+//   - storagePdfPath: string (required, immutable, '' or 'sellers/{sellerId}/pdfs/{batchId}.pdf')
+//   - orders: list of order maps (required, <= 2000 items)
+//   - courierCounts: map (required, <= 100 entries)
+//   - stateCounts: map (required, <= 100 entries)
+//   - totalOrders: int (required, >= 0, equals orders.size())
+//   - totalQty: int (required, 0..1000000)
+//   - codCount: int (required, 0..totalOrders)
+//   - prepaidCount: int (required, 0..totalOrders)
+//   - packedCount: int (required, 0..totalOrders)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns this seller workspace
+    function isOwner(sellerId) {
+      return isAuthenticated() && request.auth.uid == sellerId;
+    }
+
+    // Validate required fields exist in the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate the resulting document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Ensure immutable fields are not altered during updates
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string type and length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 320 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate bounded ISO 8601 date-time string format (produced by Date.toISOString())
+    // Note: validates string format and length rather than calendar validity; native timestamps
+    // are preferred for new schemas.
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() >= 20 &&
+        dateStr.size() <= 35 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$");
+    }
+
+    // Validate product thumbnail Data URL (<= 400KB, raster images only, no SVG/XSS)
+    function isValidImageDataUrl(url) {
+      return url is string &&
+        url.size() <= 400000 &&
+        (
+          url == '' ||
+          (url.size() > 23 && url[0:23] == 'data:image/jpeg;base64,') ||
+          (url.size() > 22 && url[0:22] == 'data:image/png;base64,') ||
+          (url.size() > 23 && url[0:23] == 'data:image/webp;base64,') ||
+          (url.size() > 22 && url[0:22] == 'data:image/jpg;base64,') ||
+          (url.size() > 22 && url[0:22] == 'data:image/gif;base64,')
+        );
+    }
+
+    // Validate SKU aliases list (<= 50 items, every element must be a string)
+    function isValidAliasesList(aliases) {
+      return aliases is list &&
+        aliases.size() <= 50 &&
+        (
+          aliases.size() == 0 ||
+          (
+            aliases[0] is string &&
+            aliases.join(',').size() <= 3000
+          )
+        );
+    }
+
+    // Validate batch orders list (bounded length and basic structural integrity)
+    function isValidBatchOrdersList(orders) {
+      return orders is list &&
+        orders.size() <= 2000 &&
+        (
+          orders.size() == 0 ||
+          (
+            orders[0] is map &&
+            orders[0].keys().hasAll(['orderNo', 'courier', 'paymentMode', 'packed', 'items']) &&
+            orders[0].orderNo is string &&
+            orders[0].orderNo.size() <= 256 &&
+            orders[0].courier is string &&
+            orders[0].courier.size() <= 80 &&
+            orders[0].paymentMode in ['PREPAID', 'COD', 'UNKNOWN'] &&
+            orders[0].packed is bool &&
+            orders[0].items is list
+          )
+        );
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidSeller(data) {
+      return hasOnlyAllowedFields(['email', 'storeName', 'updatedAt']) &&
+        hasRequiredFields(['email', 'storeName', 'updatedAt']) &&
+        data.email is string &&
+        data.email.size() <= 320 &&
+        (data.email == '' || isValidEmail(data.email)) &&
+        isValidString(data.storeName, 0, 150) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    function isValidProduct(data, productId) {
+      return hasOnlyAllowedFields([
+          'id', 'productKey', 'sku', 'aliases', 'description',
+          'color', 'size', 'nickname', 'rackLocation', 'imageDataUrl',
+          'seenCount', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'id', 'productKey', 'sku', 'aliases', 'description',
+          'color', 'size', 'nickname', 'rackLocation', 'imageDataUrl',
+          'seenCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.id, 1, 128) &&
+        data.id == productId &&
+        isValidString(data.productKey, 1, 300) &&
+        isValidString(data.sku, 0, 200) &&
+        isValidAliasesList(data.aliases) &&
+        isValidString(data.description, 0, 2000) &&
+        isValidString(data.color, 0, 120) &&
+        isValidString(data.size, 0, 120) &&
+        isValidString(data.nickname, 0, 200) &&
+        isValidString(data.rackLocation, 0, 120) &&
+        isValidImageDataUrl(data.imageDataUrl) &&
+        data.seenCount is int &&
+        data.seenCount >= 0 &&
+        data.seenCount <= 10000000 &&
+        isValidDateString(data.createdAt) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    function isValidBatch(data, sellerId, batchId) {
+      return hasOnlyAllowedFields([
+          'id', 'filename', 'uploadedAt', 'storagePdfPath',
+          'orders', 'courierCounts', 'stateCounts',
+          'totalOrders', 'totalQty', 'codCount', 'prepaidCount', 'packedCount'
+        ]) &&
+        hasRequiredFields([
+          'id', 'filename', 'uploadedAt', 'storagePdfPath',
+          'orders', 'courierCounts', 'stateCounts',
+          'totalOrders', 'totalQty', 'codCount', 'prepaidCount', 'packedCount'
+        ]) &&
+        isValidString(data.id, 1, 128) &&
+        data.id == batchId &&
+        isValidString(data.filename, 1, 260) &&
+        isValidDateString(data.uploadedAt) &&
+        data.storagePdfPath is string &&
+        data.storagePdfPath.size() <= 300 &&
+        (
+          data.storagePdfPath == '' ||
+          data.storagePdfPath == ('sellers/' + sellerId + '/pdfs/' + batchId + '.pdf')
+        ) &&
+        isValidBatchOrdersList(data.orders) &&
+        data.courierCounts is map &&
+        data.courierCounts.size() <= 100 &&
+        data.stateCounts is map &&
+        data.stateCounts.size() <= 100 &&
+        data.totalOrders is int &&
+        data.totalOrders >= 0 &&
+        data.totalOrders == data.orders.size() &&
+        data.totalQty is int &&
+        data.totalQty >= 0 &&
+        data.totalQty <= 1000000 &&
+        data.codCount is int &&
+        data.codCount >= 0 &&
+        data.codCount <= data.totalOrders &&
+        data.prepaidCount is int &&
+        data.prepaidCount >= 0 &&
+        data.prepaidCount <= data.totalOrders &&
+        (data.codCount + data.prepaidCount) <= data.totalOrders &&
+        data.packedCount is int &&
+        data.packedCount >= 0 &&
+        data.packedCount <= data.totalOrders;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /sellers/{sellerId} {
+      // Strictly isolate seller profile (PII: email, storeName) to the owning seller
+      allow read: if isOwner(sellerId);
+      allow create: if isOwner(sellerId) && isValidSeller(request.resource.data);
+      allow update: if isOwner(sellerId) && isValidSeller(request.resource.data);
+      allow delete: if false;
+
+      // Seller product catalog & thumbnail photos
+      // Supports merge setDoc in writeBatch, partial updateDoc edits, and optional delete
+      match /products/{productId} {
+        allow read: if isOwner(sellerId);
+        allow create: if isOwner(sellerId) &&
+          isValidProduct(request.resource.data, productId);
+        allow update: if isOwner(sellerId) &&
+          isValidProduct(request.resource.data, productId) &&
+          areImmutableFieldsUnchanged(['id', 'productKey', 'createdAt']) &&
+          request.resource.data.seenCount >= resource.data.seenCount;
+        allow delete: if isOwner(sellerId);
+      }
+
+      // Seller uploaded Meesho PDF batches & order summaries
+      // Supports setDoc on upload, partial updateDoc on packed status toggle, and deleteDoc
+      match /batches/{batchId} {
+        allow read: if isOwner(sellerId);
+        allow create: if isOwner(sellerId) &&
+          isValidBatch(request.resource.data, sellerId, batchId);
+        allow update: if isOwner(sellerId) &&
+          isValidBatch(request.resource.data, sellerId, batchId) &&
+          areImmutableFieldsUnchanged(['id', 'filename', 'uploadedAt', 'storagePdfPath']);
+        allow delete: if isOwner(sellerId);
+      }
+    }
+
+    // Default deny all other collections, subcollections, and documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

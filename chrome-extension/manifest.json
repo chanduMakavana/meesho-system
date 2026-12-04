@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Meesho SLA Sync Helper",
+  "version": "1.0.0",
+  "description": "Read-only helper to copy Dispatch Date / SLA (04 Dec, 05 Dec) from Meesho Supplier Panel to your Meesho Order System.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["https://supplier.meesho.com/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Sync Meesho SLA"
+  }
+}

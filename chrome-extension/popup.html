@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meesho SLA Sync</title>
+  <style>
+    body {
+      width: 350px;
+      margin: 0;
+      padding: 14px;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: #F2F0EB;
+      color: #262522;
+    }
+    .card {
+      background: #FAF9F6;
+      border: 1px solid #E3DFD6;
+      border-radius: 12px;
+      padding: 14px;
+    }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    p {
+      margin: 0 0 10px;
+      font-size: 11px;
+      color: #5C5951;
+      line-height: 1.4;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: #5C5951;
+      margin-bottom: 4px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 9px;
+      border-radius: 8px;
+      border: 1px solid #CFCAC0;
+      background: #FCFBF8;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    .status {
+      background: #EAE6DD;
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    .queue-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: #265043;
+      background: #E5EFEA;
+      border: 1px solid #C0D6CC;
+      border-radius: 8px;
+      padding: 6px 9px;
+      margin-bottom: 10px;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .chip {
+      background: #FAF9F6;
+      color: #262522;
+      border: 1px solid #CFCAC0;
+      border-radius: 6px;
+      padding: 2px 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .actions {
+      display: flex;
+      gap: 6px;
+    }
+    button {
+      flex: 1;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .primary {
+      background: #356859;
+      color: #FAF9F6;
+    }
+    .secondary {
+      background: #EAE6DD;
+      color: #262522;
+    }
+    .link-btn {
+      background: transparent;
+      color: #8F3E3B;
+      padding: 0 4px;
+      flex: 0;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Meesho SLA Sync</h1>
+    <p>Multi-page ke liye har page par <strong>+ Add Page</strong> dabayein, phir <strong>Sync All</strong> click karein.</p>
+
+    <label for="siteUrl">Your Site URL</label>
+    <input id="siteUrl" type="url" value="http://localhost:3456" />
+
+    <div id="queueBar" class="queue-bar" style="display:none;">
+      <span id="queueText"></span>
+      <button id="clearQueueBtn" class="link-btn">Clear</button>
+    </div>
+
+    <div id="statusBox" class="status">Scanning active tab...</div>
+
+    <div class="actions">
+      <button id="addPageBtn" class="secondary" disabled>+ Add Page</button>
+      <button id="syncBtn" class="primary" disabled>Open &amp; Sync</button>
+      <button id="copyBtn" class="secondary" disabled>Copy</button>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

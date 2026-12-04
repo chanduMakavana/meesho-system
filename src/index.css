@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  /* Warm matte paper surfaces (low glare, comfortable for long sessions) */
+  --color-paper: #F2F0EB;
+  --color-surface: #FAF9F6;
+  --color-surface-alt: #EAE6DD;
+  --color-surface-hover: #EFECE4;
+  --color-input-bg: #FCFBF8;
+
+  /* Soft charcoal-ink text hierarchy */
+  --color-ink: #262522;
+  --color-ink-muted: #5C5951;
+  --color-ink-subtle: #6E6B63;
+
+  /* Subtle warm borders */
+  --color-line: #E3DFD6;
+  --color-line-strong: #CFCAC0;
+
+  /* Calming Deep Sage primary brand accent */
+  --color-sage: #356859;
+  --color-sage-hover: #2A5448;
+  --color-sage-soft: #E5EFEA;
+  --color-sage-border: #C0D6CC;
+  --color-sage-ink: #265043;
+
+  /* Muted earthy semantic tones */
+  --color-moss: #3B6B4F;
+  --color-moss-hover: #2F5740;
+  --color-moss-soft: #E8F1EB;
+  --color-moss-border: #C5DBC9;
+  --color-moss-ink: #244C35;
+
+  --color-ochre: #8A6826;
+  --color-ochre-hover: #73561E;
+  --color-ochre-soft: #F4EFE0;
+  --color-ochre-border: #E0D3B2;
+  --color-ochre-ink: #644C1A;
+
+  --color-clay: #94542D;
+  --color-clay-soft: #F4EAE1;
+  --color-clay-border: #E2CEC0;
+  --color-clay-ink: #6E3D20;
+
+  --color-rosewood: #8F3E3B;
+  --color-rosewood-hover: #76312E;
+  --color-rosewood-soft: #F5E8E7;
+  --color-rosewood-border: #DEC1BF;
+  --color-rosewood-ink: #75302E;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
