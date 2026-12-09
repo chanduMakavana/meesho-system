@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -25,6 +25,13 @@ export function HistoryTab({
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [editingId, setEditingId] = useState(null);
   const [storeInput, setStoreInput] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return undefined;
+    const t = setTimeout(() => setConfirmDeleteId(null), 3000);
+    return () => clearTimeout(t);
+  }, [confirmDeleteId]);
 
   const activeSet = useMemo(() => new Set(activeBatchIds), [activeBatchIds]);
 
@@ -172,7 +179,9 @@ export function HistoryTab({
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ink-subtle tabular-nums">
                     <span className="inline-flex items-center gap-1">
                       <Calendar className="w-3.5 h-3.5" />
-                      {new Date(b.uploadedAt).toLocaleString('en-IN')}
+                      {Number.isFinite(Date.parse(b.uploadedAt))
+                        ? new Date(b.uploadedAt).toLocaleString('en-IN')
+                        : '-'}
                     </span>
                     <span className="font-semibold text-ink-muted">
                       {b.totalOrders} orders ({b.totalQty} pcs)
@@ -240,14 +249,22 @@ export function HistoryTab({
                   <button
                     type="button"
                     onClick={() => {
-                      if (window.confirm(`Delete "${b.filename}"?`)) {
-                        onDeleteBatch(b.id);
+                      if (confirmDeleteId !== b.id) {
+                        setConfirmDeleteId(b.id);
+                        return;
                       }
+                      setConfirmDeleteId(null);
+                      onDeleteBatch(b.id);
                     }}
+                    title={confirmDeleteId === b.id ? 'Click again to confirm delete' : 'Delete batch'}
                     aria-label={`Delete ${b.filename}`}
-                    className="p-2 rounded-lg border border-line-strong text-ink-subtle hover:text-rosewood hover:bg-rosewood-soft hover:border-rosewood-border cursor-pointer"
+                    className={`rounded-lg border cursor-pointer transition-colors ${
+                      confirmDeleteId === b.id
+                        ? 'px-2.5 py-1.5 text-xs font-semibold bg-rosewood text-surface border-rosewood hover:bg-rosewood-hover'
+                        : 'p-2 border-line-strong text-ink-subtle hover:text-rosewood hover:bg-rosewood-soft hover:border-rosewood-border'
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4" />
+                    {confirmDeleteId === b.id ? 'Confirm?' : <Trash2 className="w-4 h-4" />}
                   </button>
                 </div>
               </div>

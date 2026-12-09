@@ -19,28 +19,45 @@ export function ProductEditModal({
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [currentProduct, setCurrentProduct] = useState(product);
   const fileInputRef = useRef(null);
+  const uploadHandlerRef = useRef(null);
 
   useEffect(() => {
     setCurrentProduct(product);
     setNickname(product?.nickname || '');
     setRackLocation(product?.rackLocation || '');
     setAliasesText((product?.aliases || []).join(', '));
+    setConfirmDelete(false);
   }, [product]);
 
   useEffect(() => {
-    if (!product) return undefined;
-    const handlePaste = async (e) => {
-      const imgFile = extractClipboardImageFile(e.clipboardData);
-      if (imgFile) {
-        e.preventDefault();
-        await handleImageUpload(imgFile);
+    if (!confirmDelete) return undefined;
+    const t = setTimeout(() => setConfirmDelete(false), 3000);
+    return () => clearTimeout(t);
+  }, [confirmDelete]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !saving && !uploading) {
+        onClose();
       }
     };
-    window.addEventListener('paste', handlePaste);
-    return () => window.removeEventListener('paste', handlePaste);
-  });
+    const onPaste = (e) => {
+      const imgFile = extractClipboardImageFile(e.clipboardData);
+      if (imgFile && uploadHandlerRef.current) {
+        e.preventDefault();
+        uploadHandlerRef.current(imgFile);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [onClose, saving, uploading]);
 
   if (!currentProduct) return null;
 
@@ -63,6 +80,7 @@ export function ProductEditModal({
       setUploading(false);
     }
   };
+  uploadHandlerRef.current = handleImageUpload;
 
   const handleRemoveImage = async () => {
     setUploading(true);
@@ -142,6 +160,9 @@ export function ProductEditModal({
 
   return (
     <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !saving && !uploading) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
@@ -306,7 +327,8 @@ export function ProductEditModal({
                 type="button"
                 disabled={saving || uploading}
                 onClick={async () => {
-                  if (!window.confirm(`Delete "${currentProduct.nickname || currentProduct.sku}"?`)) {
+                  if (!confirmDelete) {
+                    setConfirmDelete(true);
                     return;
                   }
                   setSaving(true);
@@ -324,10 +346,14 @@ export function ProductEditModal({
                     setSaving(false);
                   }
                 }}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-rosewood hover:text-rosewood-hover cursor-pointer"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  confirmDelete
+                    ? 'bg-rosewood text-surface hover:bg-rosewood-hover'
+                    : 'text-rosewood hover:text-rosewood-hover'
+                }`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Delete
+                {confirmDelete ? 'Confirm Delete?' : 'Delete'}
               </button>
             ) : <span />}
 

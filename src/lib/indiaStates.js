@@ -203,6 +203,12 @@ export function stateFromPincode(pincode) {
   if (p2 >= 70 && p2 <= 74) return 'West Bengal';
   if (p2 >= 75 && p2 <= 77) return 'Odisha';
   if (p2 === 78) return 'Assam';
+  if (p3 >= 790 && p3 <= 792) return 'Arunachal Pradesh';
+  if (p3 >= 793 && p3 <= 794) return 'Meghalaya';
+  if (p3 === 795) return 'Manipur';
+  if (p3 === 796) return 'Mizoram';
+  if (p3 >= 797 && p3 <= 798) return 'Nagaland';
+  if (p3 === 799) return 'Tripura';
   if (p2 >= 80 && p2 <= 82) return 'Bihar';
   if (p2 >= 83 && p2 <= 85) return 'Jharkhand';
   return '';

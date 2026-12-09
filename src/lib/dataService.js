@@ -178,9 +178,20 @@ function buildNewProductsFromOrders(existingProducts, orders) {
 
   for (const p of existingProducts) {
     byKey.set(p.productKey, p);
-    if (p.sku) bySkuOrAlias.set(p.sku.trim(), p);
+    if (p.sku) {
+      const clean = p.sku.trim();
+      bySkuOrAlias.set(clean, p);
+      if (!bySkuOrAlias.has(clean.toLowerCase())) {
+        bySkuOrAlias.set(clean.toLowerCase(), p);
+      }
+    }
     for (const alias of p.aliases || []) {
-      bySkuOrAlias.set(String(alias).trim(), p);
+      const cleanAlias = String(alias).trim();
+      if (!cleanAlias) continue;
+      bySkuOrAlias.set(cleanAlias, p);
+      if (!bySkuOrAlias.has(cleanAlias.toLowerCase())) {
+        bySkuOrAlias.set(cleanAlias.toLowerCase(), p);
+      }
     }
   }
 
@@ -192,7 +203,9 @@ function buildNewProductsFromOrders(existingProducts, orders) {
     for (const item of order.items || []) {
       const sku = String(item.sku || '').trim();
       const key = normalizeProductKey(item);
-      let existing = (sku && bySkuOrAlias.get(sku)) || byKey.get(key);
+      let existing =
+        (sku && (bySkuOrAlias.get(sku) || bySkuOrAlias.get(sku.toLowerCase()))) ||
+        byKey.get(key);
 
       if (!existing) {
         existing = {
@@ -212,7 +225,10 @@ function buildNewProductsFromOrders(existingProducts, orders) {
         };
         cloned.push(existing);
         byKey.set(key, existing);
-        if (sku) bySkuOrAlias.set(sku, existing);
+        if (sku) {
+          bySkuOrAlias.set(sku, existing);
+          bySkuOrAlias.set(sku.toLowerCase(), existing);
+        }
         touched.set(existing.id, existing);
       } else {
         existing.seenCount = (existing.seenCount || 0) + 1;
@@ -229,17 +245,50 @@ function buildNewProductsFromOrders(existingProducts, orders) {
   return { nextProducts: cloned, touchedProducts: [...touched.values()] };
 }
 
-async function fetchSupabaseSellerState(supabase, uid) {
-  const [{ data: prodRows, error: prodErr }, { data: batchRows, error: batchErr }, { data: orderRows, error: orderErr }] =
-    await Promise.all([
-      supabase.from('products').select('*').eq('seller_id', uid).order('seen_count', { ascending: false }),
-      supabase.from('batches').select('*').eq('seller_id', uid).order('uploaded_at', { ascending: false }),
-      supabase.from('orders').select('*').eq('seller_id', uid).order('page_number', { ascending: true }),
-    ]);
+async function fetchAllPages(buildQuery, pageSize = 1000) {
+  const all = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await buildQuery(from, from + pageSize - 1);
+    if (error) throw error;
+    if (data?.length) all.push(...data);
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
+}
 
-  if (prodErr) throw prodErr;
-  if (batchErr) throw batchErr;
-  if (orderErr) throw orderErr;
+async function fetchSupabaseProducts(supabase, uid) {
+  const prodRows = await fetchAllPages((from, to) =>
+    supabase
+      .from('products')
+      .select('*')
+      .eq('seller_id', uid)
+      .order('seen_count', { ascending: false })
+      .range(from, to),
+  );
+  return prodRows.map(mapProductFromRow);
+}
+
+async function fetchSupabaseBatches(supabase, uid) {
+  const [batchRows, orderRows] = await Promise.all([
+    fetchAllPages((from, to) =>
+      supabase
+        .from('batches')
+        .select('*')
+        .eq('seller_id', uid)
+        .order('uploaded_at', { ascending: false })
+        .range(from, to),
+    ),
+    fetchAllPages((from, to) =>
+      supabase
+        .from('orders')
+        .select('*')
+        .eq('seller_id', uid)
+        .order('page_number', { ascending: true })
+        .range(from, to),
+    ),
+  ]);
 
   const ordersByBatchRaw = new Map();
   for (const row of orderRows || []) {
@@ -248,8 +297,7 @@ async function fetchSupabaseSellerState(supabase, uid) {
     ordersByBatchRaw.set(row.batch_id, list);
   }
 
-  const products = (prodRows || []).map(mapProductFromRow);
-  const batches = (batchRows || []).map((b) => {
+  return (batchRows || []).map((b) => {
     const meta = b.courier_counts?.__meta || {};
     const batchType = b.batch_type || meta.batchType || 'labels';
     const batchStoreName = b.store_name || meta.storeName || '';
@@ -274,7 +322,13 @@ async function fetchSupabaseSellerState(supabase, uid) {
       ...summarizeOrders(bOrders),
     };
   });
+}
 
+async function fetchSupabaseSellerState(supabase, uid) {
+  const [products, batches] = await Promise.all([
+    fetchSupabaseProducts(supabase, uid),
+    fetchSupabaseBatches(supabase, uid),
+  ]);
   return { products, batches };
 }
 
@@ -286,66 +340,125 @@ export const dataService = {
       if (!supabase || !uid) return () => {};
 
       let active = true;
-      let refreshTimer = null;
-      let inFlight = false;
-      let pendingRefresh = false;
+      let prodTimer = null;
+      let batchTimer = null;
+      let prodInFlight = false;
+      let prodPending = false;
+      let batchInFlight = false;
+      let batchPending = false;
+      let lastFetchedAt = Date.now();
 
-      const refresh = async () => {
+      const refreshProducts = async () => {
         if (!active) return;
-        if (inFlight) {
-          pendingRefresh = true;
+        if (prodInFlight) {
+          prodPending = true;
           return;
         }
-        inFlight = true;
+        prodInFlight = true;
         try {
-          const { products, batches } = await fetchSupabaseSellerState(supabase, uid);
-          if (!active) return;
-          onProducts(products);
-          onBatches(batches);
+          const products = await fetchSupabaseProducts(supabase, uid);
+          lastFetchedAt = Date.now();
+          if (active) onProducts(products);
         } catch (err) {
           if (active) onError?.(err);
         } finally {
-          inFlight = false;
-          if (pendingRefresh && active) {
-            pendingRefresh = false;
-            scheduleRefresh();
+          prodInFlight = false;
+          if (prodPending && active) {
+            prodPending = false;
+            scheduleProducts();
           }
         }
       };
 
-      const scheduleRefresh = () => {
+      const refreshBatches = async () => {
         if (!active) return;
-        if (refreshTimer) clearTimeout(refreshTimer);
-        refreshTimer = setTimeout(() => {
-          refreshTimer = null;
-          refresh();
-        }, 900);
+        if (batchInFlight) {
+          batchPending = true;
+          return;
+        }
+        batchInFlight = true;
+        try {
+          const batches = await fetchSupabaseBatches(supabase, uid);
+          lastFetchedAt = Date.now();
+          if (active) onBatches(batches);
+        } catch (err) {
+          if (active) onError?.(err);
+        } finally {
+          batchInFlight = false;
+          if (batchPending && active) {
+            batchPending = false;
+            scheduleBatches();
+          }
+        }
       };
 
-      refresh();
+      const scheduleProducts = () => {
+        if (!active) return;
+        if (prodTimer) clearTimeout(prodTimer);
+        prodTimer = setTimeout(() => {
+          prodTimer = null;
+          refreshProducts();
+        }, 700);
+      };
+
+      const scheduleBatches = () => {
+        if (!active) return;
+        if (batchTimer) clearTimeout(batchTimer);
+        batchTimer = setTimeout(() => {
+          batchTimer = null;
+          refreshBatches();
+        }, 700);
+      };
+
+      const handleWakeOrPoll = () => {
+        if (!active) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (Date.now() - lastFetchedAt < 3500) return;
+        lastFetchedAt = Date.now();
+        refreshProducts();
+        refreshBatches();
+      };
+
+      Promise.all([refreshProducts(), refreshBatches()]);
+
+      if (typeof window !== 'undefined') {
+        window.addEventListener('focus', handleWakeOrPoll);
+      }
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleWakeOrPoll);
+      }
+      const pollTimer = setInterval(handleWakeOrPoll, 25000);
 
       const channel = supabase
         .channel(`seller-sync-${uid}`)
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'products', filter: `seller_id=eq.${uid}` },
-          () => scheduleRefresh(),
+          () => scheduleProducts(),
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'batches', filter: `seller_id=eq.${uid}` },
-          () => scheduleRefresh(),
+          () => scheduleBatches(),
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'orders', filter: `seller_id=eq.${uid}` },
-          () => scheduleRefresh(),
+          () => scheduleBatches(),
         )
         .subscribe();
 
       return () => {
         active = false;
-        if (refreshTimer) clearTimeout(refreshTimer);
+        if (prodTimer) clearTimeout(prodTimer);
+        if (batchTimer) clearTimeout(batchTimer);
+        clearInterval(pollTimer);
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('focus', handleWakeOrPoll);
+        }
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleWakeOrPoll);
+        }
         supabase.removeChannel(channel);
       };
     }
@@ -405,6 +518,22 @@ export const dataService = {
       ...(cleanPhone ? { phone: cleanPhone } : {}),
     };
     await supabase.from('sellers').upsert(payload, { onConflict: 'id' });
+  },
+
+  async isPhoneRegistered(phone) {
+    const cleanPhone = normalizeIndianPhone(phone);
+    if (cleanPhone.length !== 10) return false;
+    const supabase = getSupabaseClient();
+    if (!supabase) return false;
+    try {
+      const { data, error } = await supabase.rpc('resolve_seller_login_email', {
+        p_phone: cleanPhone,
+      });
+      if (error) return false;
+      return Boolean(data);
+    } catch {
+      return false;
+    }
   },
 
   async resolveLoginEmail(identifier) {
@@ -506,12 +635,15 @@ export const dataService = {
 
       if (touchedProducts.length > 0) {
         const prodRows = touchedProducts.map((p) => mapProductToRow(p, uid));
-        const { error: prodErr } = await withTimeout(
-          supabase.from('products').upsert(prodRows, { onConflict: 'seller_id,product_key' }),
-          15000,
-          'Saving products to Supabase timed out.',
-        );
-        if (prodErr) throw prodErr;
+        for (let i = 0; i < prodRows.length; i += 50) {
+          const slice = prodRows.slice(i, i + 50);
+          const { error: prodErr } = await withTimeout(
+            supabase.from('products').upsert(slice, { onConflict: 'seller_id,product_key' }),
+            15000,
+            'Saving products to Supabase timed out.',
+          );
+          if (prodErr) throw prodErr;
+        }
       }
 
       const fullBatchPayload = {
@@ -571,26 +703,31 @@ export const dataService = {
       }
       if (batchErr) throw batchErr;
 
-      let orderRows = normalizedOrders.map((o) =>
-        mapOrderToRow(o, batchId, uid, { includeExtendedCols: !usedLegacySchema }),
-      );
-      let { error: orderErr } = await withTimeout(
-        supabase.from('orders').insert(orderRows),
-        15000,
-        'Saving orders to Supabase timed out.',
-      );
-      if (orderErr && !usedLegacySchema && isMissingSchemaColumnError(orderErr)) {
-        orderRows = normalizedOrders.map((o) =>
-          mapOrderToRow(o, batchId, uid, { includeExtendedCols: false }),
+      let useExtOrders = !usedLegacySchema;
+      for (let i = 0; i < normalizedOrders.length; i += 200) {
+        const sliceOrders = normalizedOrders.slice(i, i + 200);
+        let orderRows = sliceOrders.map((o) =>
+          mapOrderToRow(o, batchId, uid, { includeExtendedCols: useExtOrders }),
         );
-        const retryOrder = await withTimeout(
+        let { error: orderErr } = await withTimeout(
           supabase.from('orders').insert(orderRows),
           15000,
           'Saving orders to Supabase timed out.',
         );
-        orderErr = retryOrder.error;
+        if (orderErr && useExtOrders && isMissingSchemaColumnError(orderErr)) {
+          useExtOrders = false;
+          orderRows = sliceOrders.map((o) =>
+            mapOrderToRow(o, batchId, uid, { includeExtendedCols: false }),
+          );
+          const retryOrder = await withTimeout(
+            supabase.from('orders').insert(orderRows),
+            15000,
+            'Saving orders to Supabase timed out.',
+          );
+          orderErr = retryOrder.error;
+        }
+        if (orderErr) throw orderErr;
       }
-      if (orderErr) throw orderErr;
 
       // Always upload PDF to Supabase Storage (auto-deleted after 7 days or on manual delete)
       onStage?.('Uploading PDF to Cloud Storage...');
@@ -724,6 +861,47 @@ export const dataService = {
   },
 
   // ---------------- Products CRUD ----------------
+  async ensureProductForItem({ mode, uid, item, existingProducts = [] }) {
+    const key = normalizeProductKey(item || {});
+    const existing = existingProducts.find((p) => p.productKey === key);
+    if (existing) return { product: existing, created: false };
+
+    const now = new Date().toISOString();
+    const newProd = {
+      id: randomId(),
+      productKey: key,
+      sku: String(item?.sku || '').trim(),
+      aliases: [],
+      description: String(item?.description || '').trim(),
+      color: String(item?.color || '').trim(),
+      size: String(item?.size || '').trim(),
+      nickname: '',
+      rackLocation: '',
+      imageDataUrl: '',
+      seenCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (mode === 'supabase') {
+      const supabase = getSupabaseClient();
+      if (!supabase || !uid) throw new Error('Not signed in');
+      const row = mapProductToRow(newProd, uid);
+      const { data, error } = await supabase
+        .from('products')
+        .upsert(row, { onConflict: 'seller_id,product_key' })
+        .select('*')
+        .single();
+      if (error) throw error;
+      return { product: mapProductFromRow(data), created: true };
+    }
+
+    const list = await idbGet(LOCAL_PRODUCTS_KEY, []);
+    const next = [newProd, ...list];
+    await idbSet(LOCAL_PRODUCTS_KEY, next);
+    return { product: newProd, created: true };
+  },
+
   async updateProduct({ mode, uid, productId, patch }) {
     const now = new Date().toISOString();
     const cleanPatch = {
@@ -808,6 +986,15 @@ export const dataService = {
           .eq('id', targetOrder.id)
           .eq('seller_id', uid);
         if (oErr) throw oErr;
+      } else {
+        const targetNo = targetOrder?.orderNo || orderNo;
+        const { error: oErr } = await supabase
+          .from('orders')
+          .update({ packed: Boolean(packed), packed_at: packed ? now : null })
+          .eq('batch_id', batch.id)
+          .eq('order_no', targetNo)
+          .eq('seller_id', uid);
+        if (oErr) throw oErr;
       }
       await supabase
         .from('batches')
@@ -864,7 +1051,16 @@ export const dataService = {
       const raw = localStorage.getItem(`meesho_sla_map_v1_${uid || 'local'}`);
       if (!raw) return {};
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : {};
+      if (!parsed || typeof parsed !== 'object') return {};
+      const entries = Object.entries(parsed);
+      if (entries.length <= 400) return parsed;
+      const cutoff = Date.now() - 21 * 24 * 60 * 60 * 1000;
+      const pruned = {};
+      for (const [k, v] of entries) {
+        const ts = v?.updatedAt ? Date.parse(v.updatedAt) : NaN;
+        if (!Number.isFinite(ts) || ts >= cutoff) pruned[k] = v;
+      }
+      return pruned;
     } catch {
       return {};
     }
@@ -918,27 +1114,34 @@ export const dataService = {
     if (mode === 'supabase') {
       const supabase = getSupabaseClient();
       if (supabase && uid) {
-        const updates = [];
+        const pendingOrders = [];
         for (const b of batches) {
           for (const o of b.orders || []) {
             const hit =
               nextMap[normalizeOrderNo(o.orderNo)] ||
               (o.awb ? nextMap[normalizeAwb(o.awb)] : null);
             if (hit && o.id) {
-              updates.push(
-                supabase
-                  .from('orders')
-                  .update({
-                    sla_date: hit.slaDate || '',
-                    order_status: hit.orderStatus || '',
-                  })
-                  .eq('id', o.id)
-                  .eq('seller_id', uid),
-              );
+              pendingOrders.push({ o, hit });
             }
           }
         }
-        await Promise.allSettled(updates);
+        for (let i = 0; i < pendingOrders.length; i += 20) {
+          const chunk = pendingOrders.slice(i, i + 20);
+          const results = await Promise.all(
+            chunk.map(({ o, hit }) =>
+              supabase
+                .from('orders')
+                .update({
+                  sla_date: hit.slaDate || '',
+                  order_status: hit.orderStatus || '',
+                })
+                .eq('id', o.id)
+                .eq('seller_id', uid),
+            ),
+          );
+          const schemaMissing = results.some((r) => r?.error && isMissingSchemaColumnError(r.error));
+          if (schemaMissing) break;
+        }
       }
     }
 

@@ -20,6 +20,15 @@ export function findProductForItem(products, item) {
       (p) => p.sku === sku || (Array.isArray(p.aliases) && p.aliases.includes(sku)),
     );
     if (bySku) return bySku;
+
+    const skuLower = sku.toLowerCase();
+    const bySkuCase = products.find(
+      (p) =>
+        (p.sku && p.sku.trim().toLowerCase() === skuLower) ||
+        (Array.isArray(p.aliases) &&
+          p.aliases.some((a) => String(a).trim().toLowerCase() === skuLower)),
+    );
+    if (bySkuCase) return bySkuCase;
   }
   const key = normalizeProductKey(item);
   return products.find((p) => p.productKey === key) || null;

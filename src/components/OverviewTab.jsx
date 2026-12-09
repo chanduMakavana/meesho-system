@@ -40,6 +40,7 @@ export function OverviewTab({
   const [stateFilter, setStateFilter] = useState('ALL');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
   const [showMissingLabels, setShowMissingLabels] = useState(false);
+  const [showAllRows, setShowAllRows] = useState(false);
 
   const orders = workspace?.orders || [];
   const missingLabelOrders = workspace?.missingLabelOrders || [];
@@ -140,8 +141,11 @@ export function OverviewTab({
       if (paymentFilter !== 'ALL' && o.paymentMode !== paymentFilter) return false;
       if (!q) return true;
 
-      const first = o.items?.[0] || {};
-      const prod = findProductForItem(products, first);
+      const itemsList = o.items || [];
+      const itemTerms = itemsList.flatMap((it) => {
+        const p = findProductForItem(products, it);
+        return [it.sku, it.description, p?.nickname];
+      });
       const haystack = [
         o.orderNo,
         o.purchaseOrderNo,
@@ -152,9 +156,7 @@ export function OverviewTab({
         o.customerCity,
         o.customerPincode,
         o.courier,
-        first.sku,
-        first.description,
-        prod?.nickname,
+        ...itemTerms,
       ]
         .filter(Boolean)
         .join(' ')
@@ -170,6 +172,11 @@ export function OverviewTab({
     stateFilter !== 'ALL' ||
     paymentFilter !== 'ALL' ||
     searchQuery.trim() !== '';
+
+  const visibleOrders =
+    showAllRows || filteredOrders.length <= 120
+      ? filteredOrders
+      : filteredOrders.slice(0, 120);
 
   if (!workspace) return null;
 
@@ -256,8 +263,8 @@ export function OverviewTab({
                 )}
               </div>
               <div className="mt-1.5 flex items-center justify-between gap-2">
-                <span className="text-[10px] text-ink-subtle truncate">
-                  Sync SLA for exact 04/05 Dec split
+                <span className="text-[11px] text-ink-subtle">
+                  {workspace.hasManifests ? 'Picklist matched' : 'Sync SLA'}
                 </span>
                 {!workspace.manifestOnlyMode && workspace.matchedCount > 0 && (
                   <button
@@ -635,7 +642,7 @@ export function OverviewTab({
                 <ProductThumb
                   product={prod}
                   size="md"
-                  onClick={() => prod && onEditProduct(prod)}
+                  onClick={() => onEditProduct(prod, item)}
                 />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-semibold text-ink truncate">
@@ -774,7 +781,7 @@ export function OverviewTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-sm">
-              {filteredOrders.map((order, idx) => {
+              {visibleOrders.map((order, idx) => {
                 const first = order.items?.[0] || {};
                 const prod = findProductForItem(products, first);
                 return (
@@ -793,7 +800,7 @@ export function OverviewTab({
                         <ProductThumb
                           product={prod}
                           size="sm"
-                          onClick={() => prod && onEditProduct(prod)}
+                          onClick={() => onEditProduct(prod, first)}
                         />
                         <div className="min-w-0 space-y-0.5">
                           <div className="font-medium text-ink truncate">
@@ -801,6 +808,16 @@ export function OverviewTab({
                           </div>
                           <div className="text-xs text-ink-subtle font-mono truncate">
                             {first.sku}
+                            {(order.items?.length || 0) > 1 && (
+                              <span className="ml-1.5 font-sans font-semibold text-clay-ink">
+                                +{order.items.length - 1} more (
+                                {order.items
+                                  .slice(1)
+                                  .map((it) => it.sku || 'Item')
+                                  .join(', ')}
+                                )
+                              </span>
+                            )}
                           </div>
                           <div className="flex flex-wrap items-center gap-1 pt-0.5">
                             <StoreBadge storeName={order.storeName} />
@@ -882,13 +899,43 @@ export function OverviewTab({
               })}
               {filteredOrders.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-xs text-ink-subtle">
-                    No matching orders
+                  <td colSpan={6} className="py-10 text-center text-xs text-ink-subtle space-y-2">
+                    <div>No matching orders</div>
+                    {hasFilter && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setStoreFilter('ALL');
+                          setDispatchFilter('ALL');
+                          setCourierFilter('ALL');
+                          setStateFilter('ALL');
+                          setPaymentFilter('ALL');
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-surface-alt text-ink text-xs font-semibold hover:bg-surface-hover cursor-pointer"
+                      >
+                        Reset all filters
+                      </button>
+                    )}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+          {filteredOrders.length > 120 && !showAllRows && (
+            <div className="px-4 py-3 border-t border-line bg-surface-alt/40 flex items-center justify-between text-xs">
+              <span className="text-ink-subtle">
+                Showing first 120 of {filteredOrders.length} orders
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAllRows(true)}
+                className="px-3 py-1 rounded-lg bg-sage text-surface font-semibold hover:bg-sage-hover cursor-pointer"
+              >
+                Show All ({filteredOrders.length})
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

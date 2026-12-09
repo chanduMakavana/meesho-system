@@ -11,6 +11,10 @@ const PORT = Number(process.env.PORT || 3456);
 const app = express();
 app.use(express.static(DIST_DIR));
 
+app.use('/assets', (_req, res) => {
+  res.status(404).type('text/plain').send('Asset not found.');
+});
+
 app.get('*', async (_req, res) => {
   try {
     await fs.access(path.join(DIST_DIR, 'index.html'));
@@ -20,6 +24,14 @@ app.get('*', async (_req, res) => {
   }
 });
 
-app.listen(PORT, '0.0.0.0', () => {
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`Meesho Multi-Seller System running on http://localhost:${PORT}`);
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`Port ${PORT} is already in use.`);
+    process.exit(1);
+  }
+  throw err;
 });

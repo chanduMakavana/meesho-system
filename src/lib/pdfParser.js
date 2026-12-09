@@ -95,8 +95,10 @@ function extractAwb(topRightRows) {
     const t = row.text.trim();
     if (/^(VL|DL|SF|XB|EC|EK|BD|DT)[A-Z0-9]{6,}$/i.test(t)) {
       candidates.push({ val: t, score: 10, y: row.y });
-    } else if (/^\d{10,20}$/.test(t)) {
+    } else if (/^\d{11,20}$/.test(t) && !/^1800\d+$/.test(t)) {
       candidates.push({ val: t, score: 8, y: row.y });
+    } else if (/^\d{10}$/.test(t) && !/^[6-9]\d{9}$/.test(t)) {
+      candidates.push({ val: t, score: 6, y: row.y });
     } else {
       const m = t.match(/\b([A-Z]{2}\d{10,18}|\d{12,18})\b/);
       if (m && !/^\d{6}$/.test(m[1]) && !t.includes(',')) {
@@ -157,6 +159,21 @@ function extractCustomerInfo(topLeftRows, fullText) {
         }
         if (!city && parts[0] && !/^\d{6}$/.test(parts[0])) {
           city = parts[0];
+        }
+        if (state) break;
+      } else {
+        const cleanedLine = line.replace(/\b\d{6}\b/g, '').replace(/[-–—]/g, ' ').trim();
+        const words = cleanedLine.split(/\s+/).filter(Boolean);
+        for (let span = Math.min(4, words.length); span >= 1; span--) {
+          const tailPhrase = words.slice(-span).join(' ');
+          const maybeState = normalizeStateName(tailPhrase);
+          if (maybeState) {
+            state = maybeState;
+            if (!city && words.length > span) {
+              city = words[words.length - span - 1];
+            }
+            break;
+          }
         }
         if (state) break;
       }
@@ -243,8 +260,20 @@ function extractProductDetails(rows, pageWidth) {
     if (looksLikeHeaderRow) continue;
 
     if (orderNo || sku) {
-      if (!orderNo && items.length > 0 && sku && !qtyRaw) {
+      const canAppendWrappedSku =
+        !orderNo &&
+        !qtyRaw &&
+        !size &&
+        !color &&
+        items.length > 0 &&
+        sku &&
+        sku.length <= 24 &&
+        !/\s{2,}|:|invoice|tax|total|sold|gst|\bsku\b|\bdescription\b/i.test(sku);
+      if (canAppendWrappedSku) {
         items[items.length - 1].sku = `${items[items.length - 1].sku}${sku}`.trim();
+        continue;
+      }
+      if (!orderNo && /^(description|tax|total|sold\s*by)/i.test(sku)) {
         continue;
       }
       const parsedQty = parseInt(qtyRaw, 10);
@@ -393,7 +422,8 @@ function isManifestPdfText(fullText) {
   const hasPicklist = /^\s*picklist\b/im.test(fullText);
   const hasManifestCols =
     /sub\s*order\s*no/i.test(fullText) && /\bawb\b/i.test(fullText);
-  return hasSupplier && (hasPicklist || hasManifestCols);
+  const isShippingLabel = /customer\s*address|tax\s*invoice/i.test(fullText);
+  return (hasSupplier && (hasPicklist || hasManifestCols)) || (hasManifestCols && !isShippingLabel);
 }
 
 async function parseManifestPdfDocument(doc) {

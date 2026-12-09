@@ -358,13 +358,17 @@ async function drawPackingStrip({
   const cleanStore =
     order.storeName && order.storeName !== 'Unassigned Store' ? order.storeName : '';
   if ((order.items?.length || 0) > 1) {
+    const extraList = order.items
+      .slice(1)
+      .map((it) => `${it.sku || 'Item'}(${it.qty || 1})`)
+      .join(', ');
     const multiText = cleanStore
-      ? `+ ${order.items.length - 1} MORE ITEM(S) · ${cleanStore}`
-      : `+ ${order.items.length - 1} MORE ITEM(S) IN THIS PACK`;
-    page.drawText(toWinAnsiSafe(multiText).slice(0, 42), {
+      ? `+${order.items.length - 1} more: ${extraList} · ${cleanStore}`
+      : `+${order.items.length - 1} more: ${extraList}`;
+    page.drawText(toWinAnsiSafe(multiText).slice(0, 44), {
       x: textX,
       y: boxY + pad + 3,
-      size: 7,
+      size: 6.8,
       font: bold,
       color: rgb(0.1, 0.1, 0.1),
     });

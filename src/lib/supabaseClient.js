@@ -1,6 +1,90 @@
 import { createClient } from '@supabase/supabase-js';
 
 const STORAGE_KEY = 'meesho_supabase_config_v1';
+const REMEMBER_DEVICE_KEY = 'meesho_remember_device_v1';
+const REMEMBERED_LOGIN_KEY = 'meesho_remembered_login_v1';
+
+export function getRememberDevicePref() {
+  if (typeof window === 'undefined') return true;
+  try {
+    const val = window.localStorage.getItem(REMEMBER_DEVICE_KEY);
+    return val !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setRememberDevicePref(remember) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(REMEMBER_DEVICE_KEY, remember ? '1' : '0');
+    if (!remember) {
+      window.localStorage.removeItem(REMEMBERED_LOGIN_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getRememberedLoginIdentifier() {
+  if (typeof window === 'undefined') return '';
+  try {
+    if (!getRememberDevicePref()) return '';
+    return window.localStorage.getItem(REMEMBERED_LOGIN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setRememberedLoginIdentifier(identifier) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!getRememberDevicePref()) {
+      window.localStorage.removeItem(REMEMBERED_LOGIN_KEY);
+      return;
+    }
+    const clean = String(identifier || '').trim();
+    if (clean) {
+      window.localStorage.setItem(REMEMBERED_LOGIN_KEY, clean);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+const dynamicAuthStorage = {
+  getItem(key) {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage.getItem(key) ?? window.sessionStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem(key, value) {
+    if (typeof window === 'undefined') return;
+    try {
+      if (getRememberDevicePref()) {
+        window.sessionStorage.removeItem(key);
+        window.localStorage.setItem(key, value);
+      } else {
+        window.localStorage.removeItem(key);
+        window.sessionStorage.setItem(key, value);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  },
+  removeItem(key) {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.removeItem(key);
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors
+    }
+  },
+};
 
 export function getEnvSupabaseConfig() {
   const url = (import.meta.env && import.meta.env.VITE_SUPABASE_URL ? import.meta.env.VITE_SUPABASE_URL : '').trim();
@@ -58,6 +142,7 @@ export function getSupabaseClient() {
 
   cachedClient = createClient(cfg.url, cfg.anonKey, {
     auth: {
+      storage: dynamicAuthStorage,
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: true,

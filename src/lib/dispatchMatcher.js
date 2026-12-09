@@ -34,6 +34,117 @@ export function getLocalTodayIso(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
+export function localDayKey(isoString) {
+  if (!isoString) return '';
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return String(isoString).slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Resolves which batch IDs belong in Active Workspace across devices:
+ * - If another device uploaded newer PDF(s) after this device's last snapshot,
+ *   they are auto-activated (dropping stale batches from earlier days).
+ * - Preserves deliberate "Clear View" until a newer batch arrives.
+ */
+export function resolveSyncedWorkspaceBatchIds({
+  bList = [],
+  storedWorkspace = null,
+  knownBatchIds = new Set(),
+  currentActiveIds = [],
+  isInitialLoad = false,
+}) {
+  const validSet = new Set(bList.map((b) => b.id));
+  const batchById = new Map(bList.map((b) => [b.id, b]));
+  const latestUploadedMs = bList.reduce(
+    (max, b) => Math.max(max, Date.parse(b.uploadedAt) || 0),
+    0,
+  );
+  const newestDay = bList.length > 0 ? localDayKey(bList[0].uploadedAt) : '';
+
+  if (isInitialLoad) {
+    if (!bList.length) {
+      return { nextIds: [], syncedAt: 0, newlySyncedIds: [] };
+    }
+    if (storedWorkspace === null) {
+      const todayIds = bList
+        .filter((b) => localDayKey(b.uploadedAt) === newestDay)
+        .map((b) => b.id);
+      return { nextIds: todayIds, syncedAt: latestUploadedMs, newlySyncedIds: [] };
+    }
+
+    const storedIds = Array.isArray(storedWorkspace)
+      ? storedWorkspace
+      : Array.isArray(storedWorkspace.ids)
+        ? storedWorkspace.ids
+        : [];
+    const storedSyncedAt =
+      !Array.isArray(storedWorkspace) && Number.isFinite(storedWorkspace.syncedAt)
+        ? storedWorkspace.syncedAt
+        : 0;
+
+    const validStored = storedIds.filter((id) => validSet.has(id));
+    const validStoredSet = new Set(validStored);
+    const storedBatchMaxTs = validStored.reduce(
+      (max, id) => Math.max(max, Date.parse(batchById.get(id)?.uploadedAt) || 0),
+      0,
+    );
+    const baselineTs = Math.max(storedSyncedAt, storedBatchMaxTs);
+
+    const newerBatches = bList.filter(
+      (b) => (Date.parse(b.uploadedAt) || 0) > baselineTs && !validStoredSet.has(b.id),
+    );
+
+    if (newerBatches.length > 0) {
+      const sameDayStored = validStored.filter(
+        (id) => localDayKey(batchById.get(id)?.uploadedAt) === newestDay,
+      );
+      const nextIds = [...new Set([...newerBatches.map((b) => b.id), ...sameDayStored])];
+      return {
+        nextIds,
+        syncedAt: latestUploadedMs,
+        newlySyncedIds: newerBatches.map((b) => b.id),
+      };
+    }
+
+    if (validStored.length === 0 && storedIds.length > 0) {
+      const todayIds = bList
+        .filter((b) => localDayKey(b.uploadedAt) === newestDay)
+        .map((b) => b.id);
+      return { nextIds: todayIds, syncedAt: latestUploadedMs, newlySyncedIds: [] };
+    }
+
+    return {
+      nextIds: validStored,
+      syncedAt: Math.max(baselineTs, latestUploadedMs),
+      newlySyncedIds: [],
+    };
+  }
+
+  const newlyArrived = bList.filter((b) => !knownBatchIds.has(b.id));
+  if (newlyArrived.length > 0) {
+    const arrivedDay = localDayKey(newlyArrived[0].uploadedAt);
+    const sameDayCurrent = currentActiveIds.filter(
+      (id) => validSet.has(id) && localDayKey(batchById.get(id)?.uploadedAt) === arrivedDay,
+    );
+    const nextIds = [...new Set([...newlyArrived.map((b) => b.id), ...sameDayCurrent])];
+    return {
+      nextIds,
+      syncedAt: latestUploadedMs,
+      newlySyncedIds: newlyArrived.map((b) => b.id),
+    };
+  }
+
+  return {
+    nextIds: currentActiveIds.filter((id) => validSet.has(id)),
+    syncedAt: latestUploadedMs,
+    newlySyncedIds: [],
+  };
+}
+
 export function normalizeCourierName(raw) {
   const c = String(raw || '').trim();
   if (!c) return 'Other';

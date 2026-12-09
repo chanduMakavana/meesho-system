@@ -22,11 +22,17 @@ import {
   StoreBadge,
 } from './BadgeHelpers.jsx';
 
-function playChime(ok = true) {
+function playChime(audioCtxRef, ok = true) {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+      audioCtxRef.current = new AudioCtx();
+    }
+    const ctx = audioCtxRef.current;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = ok ? 'sine' : 'triangle';
@@ -49,6 +55,7 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
   const [scanAlert, setScanAlert] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const inputRef = useRef(null);
+  const audioCtxRef = useRef(null);
 
   const allOrders = workspace?.orders || [];
   const stores = workspace?.stores || [];
@@ -104,7 +111,7 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
       );
 
     if (!match) {
-      if (soundEnabled) playChime(false);
+      if (soundEnabled) playChime(audioCtxRef, false);
       setScanAlert({ type: 'error', text: `No order found matching "${raw}"` });
       setScanInput('');
       inputRef.current?.focus();
@@ -112,6 +119,12 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
     }
 
     setSelectedOrderKey(orderUid(match));
+    if (
+      storeFilter !== 'ALL' &&
+      normalizeStoreName(match.storeName) !== normalizeStoreName(storeFilter)
+    ) {
+      setStoreFilter('ALL');
+    }
     const alreadyPacked = match.packed;
     if (!alreadyPacked) {
       await onTogglePacked(match.batchId, match.orderNo, true);
@@ -121,31 +134,31 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
       match.storeName && match.storeName !== 'Unassigned Store' ? `${match.storeName} · ` : '';
 
     if (match.slaStatus === 'cancelled') {
-      if (soundEnabled) playChime(false);
+      if (soundEnabled) playChime(audioCtxRef, false);
       setScanAlert({
         type: 'error',
         text: `CANCELLED ORDER — Pack mat karo! ${storeLabel}${match.orderNo}`,
       });
     } else if (match.slaStatus === 'upcoming') {
-      if (soundEnabled) playChime(false);
+      if (soundEnabled) playChime(audioCtxRef, false);
       setScanAlert({
         type: 'warn',
         text: `Upcoming SLA (${match.slaDate}) — Kal dispatch karna hai: ${storeLabel}${match.customerName}`,
       });
     } else if (match.dispatchStatus === 'not_in_manifest') {
-      if (soundEnabled) playChime(false);
+      if (soundEnabled) playChime(audioCtxRef, false);
       setScanAlert({
         type: 'warn',
         text: `HOLD — Not in Picklist: ${storeLabel}${match.customerName} (${match.courier})`,
       });
     } else if (match.alreadyPackedEarlier) {
-      if (soundEnabled) playChime(false);
+      if (soundEnabled) playChime(audioCtxRef, false);
       setScanAlert({
         type: 'warn',
         text: `Warning — Packed in earlier batch (${match.packedEarlierInfo?.filename || 'history'}): ${storeLabel}${match.orderNo}`,
       });
     } else {
-      if (soundEnabled) playChime(true);
+      if (soundEnabled) playChime(audioCtxRef, true);
       setScanAlert({
         type: alreadyPacked ? 'warn' : 'success',
         text: alreadyPacked
@@ -260,7 +273,7 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
 
             <div className="flex flex-col sm:flex-row gap-5 items-center sm:items-start">
               <div
-                onClick={() => activeProduct && onEditProduct(activeProduct)}
+                onClick={() => onEditProduct(activeProduct, firstItem)}
                 className="w-40 h-40 rounded-xl border border-line bg-input-bg flex items-center justify-center overflow-hidden shrink-0 cursor-pointer hover:border-sage"
                 title="Click to edit photo"
               >
@@ -297,6 +310,44 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
                   )}
                 </div>
 
+                {(activeOrder.items?.length || 0) > 1 && (
+                  <div className="bg-surface-alt/65 border border-line rounded-xl p-2.5 space-y-2 text-left">
+                    <div className="text-[11px] font-bold text-ink-muted uppercase tracking-wider">
+                      All {activeOrder.items.length} Items in This Packet
+                    </div>
+                    <div className="space-y-1.5">
+                      {activeOrder.items.map((it, idx) => {
+                        const itemProd = findProductForItem(products, it);
+                        return (
+                          <div
+                            key={`${it.sku}-${idx}`}
+                            className="flex items-center gap-2.5 bg-surface px-2.5 py-1.5 rounded-lg border border-line"
+                          >
+                            <ProductThumb
+                              product={itemProd}
+                              size="sm"
+                              onClick={() => onEditProduct(itemProd, it)}
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="text-xs font-semibold text-ink truncate">
+                                {itemProd?.nickname || it.description || it.sku || 'Item'}
+                              </div>
+                              <div className="text-[11px] text-ink-subtle truncate">
+                                {[it.sku, it.color !== '-' && it.color, it.size !== '-' && it.size]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded bg-ink text-surface text-xs font-bold tabular-nums shrink-0">
+                              x{it.qty || 1}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="text-xs text-ink-subtle space-y-0.5">
                   {activeOrder.recordType !== 'manifest_only' && (
                     <div>
@@ -311,9 +362,10 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
 
                 <button
                   type="button"
-                  onClick={() =>
-                    onTogglePacked(activeOrder.batchId, activeOrder.orderNo, !activeOrder.packed)
-                  }
+                  onClick={() => {
+                    onTogglePacked(activeOrder.batchId, activeOrder.orderNo, !activeOrder.packed);
+                    inputRef.current?.focus();
+                  }}
                   className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
                     activeOrder.packed
                       ? 'bg-moss text-surface hover:bg-moss-hover'

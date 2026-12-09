@@ -25,8 +25,10 @@ import {
   buildSampleMeeshoPdfBuffer,
 } from './lib/samplePdf.js';
 import {
+  localDayKey,
   normalizeAwb,
   normalizeOrderNo,
+  resolveSyncedWorkspaceBatchIds,
   summarizeBatchesWorkspace,
 } from './lib/dispatchMatcher.js';
 import { parseMeeshoSlaInput } from './lib/slaParser.js';
@@ -39,34 +41,31 @@ import { HistoryTab } from './components/HistoryTab.jsx';
 import { ProductEditModal } from './components/ProductEditModal.jsx';
 import { SlaSyncModal } from './components/SlaSyncModal.jsx';
 
-function localDayKey(isoString) {
-  if (!isoString) return '';
-  const d = new Date(isoString);
-  if (Number.isNaN(d.getTime())) return String(isoString).slice(0, 10);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
 function getWorkspaceStorageKey(uid) {
   return `meesho_workspace_batches_v1_${uid || 'local'}`;
 }
 
-function readStoredWorkspaceIds(uid) {
+function readStoredWorkspace(uid) {
   try {
     const raw = localStorage.getItem(getWorkspaceStorageKey(uid));
     if (raw === null) return null;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : null;
+    if (Array.isArray(parsed)) return { ids: parsed, syncedAt: 0 };
+    if (parsed && Array.isArray(parsed.ids)) {
+      return { ids: parsed.ids, syncedAt: Number(parsed.syncedAt) || 0 };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function saveStoredWorkspaceIds(uid, ids) {
+function saveStoredWorkspace(uid, ids, syncedAt = Date.now()) {
   try {
-    localStorage.setItem(getWorkspaceStorageKey(uid), JSON.stringify(ids));
+    localStorage.setItem(
+      getWorkspaceStorageKey(uid),
+      JSON.stringify({ ids, syncedAt }),
+    );
   } catch {
     // Ignore storage quota restrictions
   }
@@ -80,6 +79,7 @@ export default function App() {
   });
   const [authUser, setAuthUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(() => Boolean(getSupabaseClient()));
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
 
   const [activeTab, setActiveTab] = useState('overview');
   const [products, setProducts] = useState([]);
@@ -89,6 +89,10 @@ export default function App() {
   const [showSlaModal, setShowSlaModal] = useState(false);
   const workspaceInitRef = useRef(false);
   const autoCleanedRef = useRef(false);
+  const knownBatchIdsRef = useRef(new Set());
+  const activeBatchIdsRef = useRef([]);
+  const uploadingRef = useRef(false);
+  const latestBatchTsRef = useRef(0);
 
   const [printInitialConfig, setPrintInitialConfig] = useState(null);
   const [editingProduct, setEditingProduct] = useState(null);
@@ -126,8 +130,11 @@ export default function App() {
       else setSessionMode('auth_gate');
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       const user = session?.user || null;
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecovery(true);
+      }
       setAuthUser(user);
       setAuthChecking(false);
       if (user) setSessionMode('supabase');
@@ -136,7 +143,7 @@ export default function App() {
     });
 
     return () => sub?.subscription?.unsubscribe();
-  }, [sessionMode]);
+  }, []);
 
   const activeDataMode =
     sessionMode === 'supabase' && authUser ? 'supabase' : sessionMode === 'local' ? 'local' : null;
@@ -145,17 +152,22 @@ export default function App() {
   useEffect(() => {
     workspaceInitRef.current = false;
     autoCleanedRef.current = false;
+    knownBatchIdsRef.current = new Set();
+    activeBatchIdsRef.current = [];
+    latestBatchTsRef.current = 0;
     setSlaMap(dataService.loadSlaMap(uid));
   }, [activeDataMode, uid]);
 
   const setAndPersistWorkspaceIds = useCallback(
-    (updater) => {
-      setActiveBatchIds((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        const unique = [...new Set(next)];
-        saveStoredWorkspaceIds(uid, unique);
-        return unique;
-      });
+    (updater, syncedAtOverride) => {
+      const next =
+        typeof updater === 'function' ? updater(activeBatchIdsRef.current) : updater;
+      const unique = [...new Set(next)];
+      activeBatchIdsRef.current = unique;
+      const ts = syncedAtOverride ?? Math.max(latestBatchTsRef.current, Date.now());
+      latestBatchTsRef.current = ts;
+      setActiveBatchIds(unique);
+      saveStoredWorkspace(uid, unique, ts);
     },
     [uid],
   );
@@ -176,26 +188,38 @@ export default function App() {
       },
       onBatches: (bList) => {
         setBatches(bList);
-        const validSet = new Set(bList.map((b) => b.id));
+        const isInitial = !workspaceInitRef.current;
 
-        if (!workspaceInitRef.current) {
+        if (isInitial) {
           workspaceInitRef.current = true;
-          const stored = readStoredWorkspaceIds(uid);
-          if (stored !== null) {
-            const validStored = stored.filter((id) => validSet.has(id));
-            setActiveBatchIds(validStored);
-          } else if (bList.length > 0) {
-            const latestDay = localDayKey(bList[0].uploadedAt);
-            const todayIds = bList
-              .filter((b) => localDayKey(b.uploadedAt) === latestDay)
-              .map((b) => b.id);
-            setActiveBatchIds(todayIds);
-            saveStoredWorkspaceIds(uid, todayIds);
-          } else {
-            setActiveBatchIds([]);
-          }
+          const storedWorkspace = readStoredWorkspace(uid);
+          const { nextIds, syncedAt } = resolveSyncedWorkspaceBatchIds({
+            bList,
+            storedWorkspace,
+            knownBatchIds: knownBatchIdsRef.current,
+            currentActiveIds: [],
+            isInitialLoad: true,
+          });
+          knownBatchIdsRef.current = new Set(bList.map((b) => b.id));
+          activeBatchIdsRef.current = nextIds;
+          latestBatchTsRef.current = syncedAt;
+          setActiveBatchIds(nextIds);
+          saveStoredWorkspace(uid, nextIds, syncedAt);
         } else {
-          setActiveBatchIds((prev) => prev.filter((id) => validSet.has(id)));
+          const { nextIds, syncedAt, newlySyncedIds } = resolveSyncedWorkspaceBatchIds({
+            bList,
+            knownBatchIds: knownBatchIdsRef.current,
+            currentActiveIds: activeBatchIdsRef.current,
+            isInitialLoad: false,
+          });
+          knownBatchIdsRef.current = new Set(bList.map((b) => b.id));
+          activeBatchIdsRef.current = nextIds;
+          latestBatchTsRef.current = syncedAt;
+          setActiveBatchIds(nextIds);
+          saveStoredWorkspace(uid, nextIds, syncedAt);
+          if (newlySyncedIds.length > 0 && !uploadingRef.current) {
+            showToast('success', `Synced ${newlySyncedIds.length} new PDF batch(es) from cloud`);
+          }
         }
 
         if (!autoCleanedRef.current && bList.length > 0) {
@@ -262,7 +286,7 @@ export default function App() {
 
   // Support 1-click SLA payload arriving via Chrome Extension URL hash (#sla_sync=...)
   useEffect(() => {
-    if (!activeDataMode) return undefined;
+    if (!activeDataMode || dataLoading) return undefined;
     const processHash = async () => {
       const hash = window.location.hash || '';
       if (!hash.startsWith('#sla_sync=')) return;
@@ -278,19 +302,20 @@ export default function App() {
         if (entries.length > 0) {
           await handleApplySla(entries);
         }
-      } catch {
-        // Ignore malformed hash
+      } catch (err) {
+        if (err?.message) showToast('error', err.message);
       }
     };
     processHash();
     window.addEventListener('hashchange', processHash);
     return () => window.removeEventListener('hashchange', processHash);
-  }, [activeDataMode, handleApplySla]);
+  }, [activeDataMode, dataLoading, handleApplySla, showToast]);
 
   const hasWorkspaceOrders = workspace.orders.length > 0 || activeBatches.length > 0;
 
   const ingestFileEntries = async (entries) => {
     if (!entries.length) return;
+    uploadingRef.current = true;
     setUploading(true);
     let runningProducts = products;
     const addedBatchIds = [];
@@ -318,6 +343,7 @@ export default function App() {
         if (result.batches) {
           setBatches(result.batches);
         }
+        knownBatchIdsRef.current.add(result.batch.id);
         addedBatchIds.push(result.batch.id);
         totalLoadedOrders += result.batch.totalOrders || 0;
         if (result.batch.batchType === 'manifest') manifestPdfCount += 1;
@@ -325,7 +351,14 @@ export default function App() {
       }
 
       if (addedBatchIds.length > 0) {
-        setAndPersistWorkspaceIds((prev) => [...addedBatchIds, ...prev]);
+        const newestBatchDay = localDayKey(new Date().toISOString());
+        setAndPersistWorkspaceIds((prev) => {
+          const sameDayPrev = prev.filter((id) => {
+            const match = batches.find((b) => b.id === id);
+            return !match || localDayKey(match.uploadedAt) === newestBatchDay;
+          });
+          return [...addedBatchIds, ...sameDayPrev];
+        });
         setActiveTab('overview');
       }
 
@@ -339,6 +372,7 @@ export default function App() {
       }
       showToast('error', err.message || 'Could not read PDF');
     } finally {
+      uploadingRef.current = false;
       setUploading(false);
       setUploadStage('');
     }
@@ -419,6 +453,26 @@ export default function App() {
       if (hasMatch) batchesToUpdate.push(b);
     }
 
+    const prevBatches = batches;
+    const nowIso = new Date().toISOString();
+    const targetIds = new Set(batchesToUpdate.map((b) => b.id));
+    setBatches((prev) =>
+      prev.map((item) => {
+        if (!targetIds.has(item.id)) return item;
+        const nextOrders = (item.orders || []).map((o) =>
+          (normOrderNo && normalizeOrderNo(o.orderNo) === normOrderNo) ||
+          (normAwb && normalizeAwb(o.awb) === normAwb)
+            ? { ...o, packed: Boolean(packed), packedAt: packed ? nowIso : null }
+            : o,
+        );
+        return {
+          ...item,
+          orders: nextOrders,
+          packedCount: nextOrders.filter((o) => o.packed).length,
+        };
+      }),
+    );
+
     try {
       for (const b of batchesToUpdate) {
         const matched =
@@ -449,6 +503,7 @@ export default function App() {
         }
       }
     } catch (err) {
+      setBatches(prevBatches);
       showToast('error', err.message);
     }
   };
@@ -527,6 +582,33 @@ export default function App() {
     }
   };
 
+  const handleEditProductOrItem = useCallback(
+    async (prod, fallbackItem = null) => {
+      if (prod) {
+        setEditingProduct(prod);
+        return;
+      }
+      if (!fallbackItem || !activeDataMode) return;
+      try {
+        const { product: createdProd, created } = await dataService.ensureProductForItem({
+          mode: activeDataMode,
+          uid,
+          item: fallbackItem,
+          existingProducts: products,
+        });
+        if (created) {
+          setProducts((prev) =>
+            prev.some((p) => p.id === createdProd.id) ? prev : [createdProd, ...prev],
+          );
+        }
+        setEditingProduct(createdProd);
+      } catch (err) {
+        showToast('error', err.message || 'Could not open product editor');
+      }
+    },
+    [activeDataMode, uid, products, showToast],
+  );
+
   const handleSignOut = async () => {
     localStorage.removeItem('meesho_local_mode');
     const supabase = getSupabaseClient();
@@ -548,14 +630,25 @@ export default function App() {
     );
   }
 
-  if (!activeDataMode) {
+  if (!activeDataMode || passwordRecovery) {
     return (
       <AuthGate
+        recoveryMode={passwordRecovery}
+        onRecoveryComplete={(user) => {
+          setPasswordRecovery(false);
+          if (user) {
+            setAuthUser(user);
+            setSessionMode('supabase');
+          }
+          showToast('success', 'Password successfully updated!');
+        }}
         onEnterLocalMode={() => {
+          setPasswordRecovery(false);
           localStorage.setItem('meesho_local_mode', '1');
           setSessionMode('local');
         }}
         onAuthSuccess={(user) => {
+          setPasswordRecovery(false);
           localStorage.removeItem('meesho_local_mode');
           setAuthUser(user);
           setSessionMode('supabase');
@@ -632,24 +725,32 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setShowSlaModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line-strong bg-surface text-ink-muted text-xs sm:text-sm font-semibold hover:bg-surface-hover hover:text-ink cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-line-strong bg-surface text-ink-muted text-xs sm:text-sm font-semibold hover:bg-surface-hover hover:text-ink cursor-pointer transition-colors whitespace-nowrap"
               title="Paste Meesho Ready-to-Ship table or upload CSV for exact 04/05 Dec SLA dates"
             >
-              <CalendarClock className="w-4 h-4 text-sage" />
+              <CalendarClock className="w-4 h-4 text-sage shrink-0" />
               <span className="hidden sm:inline">Sync SLA</span>
             </button>
             <button
               type="button"
               disabled={uploading}
               onClick={() => pdfInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-sage text-surface text-xs sm:text-sm font-semibold hover:bg-sage-hover disabled:opacity-50 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 rounded-lg bg-sage text-surface text-xs sm:text-sm font-semibold hover:bg-sage-hover disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <Upload className="w-4 h-4" />
-              {uploading ? uploadStage || 'Reading...' : 'Upload PDFs'}
+              <Upload className="w-4 h-4 shrink-0" />
+              <span>
+                {uploading ? (
+                  uploadStage || 'Reading...'
+                ) : (
+                  <>
+                    Upload<span className="hidden sm:inline"> PDFs</span>
+                  </>
+                )}
+              </span>
             </button>
             <button
               type="button"
@@ -839,7 +940,7 @@ export default function App() {
               <OverviewTab
                 workspace={workspace}
                 products={products}
-                onEditProduct={setEditingProduct}
+                onEditProduct={handleEditProductOrItem}
                 onTogglePacked={handleTogglePacked}
                 onOpenPrintToday={() => {
                   setPrintInitialConfig({
@@ -870,7 +971,7 @@ export default function App() {
                 workspace={workspace}
                 products={products}
                 onTogglePacked={handleTogglePacked}
-                onEditProduct={setEditingProduct}
+                onEditProduct={handleEditProductOrItem}
               />
             )}
             {activeTab === 'products' && (

@@ -1,26 +1,39 @@
 import React, { useState } from 'react';
-import { Check, Copy, Database, Package, Settings } from 'lucide-react';
+import { Check, Copy, Database, Eye, EyeOff, Package, Settings } from 'lucide-react';
 import schemaSql from '../../supabase/schema.sql?raw';
 import {
   clearSavedSupabaseConfig,
   getActiveSupabaseConfig,
+  getRememberDevicePref,
+  getRememberedLoginIdentifier,
   getSupabaseClient,
   isEnvSupabaseConfigured,
   normalizeIndianPhone,
   parseSupabaseCredentials,
   saveAndInitSupabaseConfig,
+  setRememberDevicePref,
+  setRememberedLoginIdentifier,
 } from '../lib/supabaseClient.js';
 import { dataService } from '../lib/dataService.js';
 
-export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
+export function AuthGate({
+  recoveryMode = false,
+  onRecoveryComplete,
+  onEnterLocalMode,
+  onAuthSuccess,
+}) {
   const activeConfig = getActiveSupabaseConfig();
   const [showSetup, setShowSetup] = useState(!activeConfig);
   const [authTab, setAuthTab] = useState('login'); // 'login' | 'signup'
-  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(() => getRememberDevicePref());
+  const [loginIdentifier, setLoginIdentifier] = useState(() => getRememberedLoginIdentifier());
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [storeName, setStoreName] = useState('');
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
   const [supaUrl, setSupaUrl] = useState(activeConfig?.url || '');
   const [supaKey, setSupaKey] = useState(activeConfig?.anonKey || '');
   const [copiedSql, setCopiedSql] = useState(false);
@@ -58,25 +71,44 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
     setError('');
     setInfoMsg('');
     setBusy(true);
+    setRememberDevicePref(rememberDevice);
     try {
       const supabase = getSupabaseClient();
       if (!supabase) throw new Error('Database not connected.');
 
       if (authTab === 'signup') {
         const cleanPhone = normalizeIndianPhone(phone);
-        if (cleanPhone.length !== 10) {
-          throw new Error('Please enter a valid 10-digit mobile number.');
+        if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+          throw new Error('Please enter a valid 10-digit Indian mobile number.');
+        }
+
+        const cleanEmail = email.trim().toLowerCase();
+        const alreadyPhoneTaken = await dataService.isPhoneRegistered(cleanPhone);
+        if (alreadyPhoneTaken) {
+          setAuthTab('login');
+          setLoginIdentifier(cleanPhone);
+          throw new Error(
+            `Mobile number "${cleanPhone}" pehle se registered hai. Kripya login karein.`,
+          );
         }
 
         const { data, error: signUpErr } = await supabase.auth.signUp({
-          email: email.trim().toLowerCase(),
+          email: cleanEmail,
           password,
           options: {
             data: { store_name: storeName.trim(), phone: cleanPhone },
           },
         });
-        if (signUpErr) throw signUpErr;
+        if (signUpErr) {
+          if (/database error saving new user/i.test(signUpErr.message || '')) {
+            throw new Error(
+              'Mobile number ya email pehle se registered hai. Please login karein.',
+            );
+          }
+          throw signUpErr;
+        }
 
+        setRememberedLoginIdentifier(cleanPhone);
         if (data.user && data.session) {
           await dataService
             .upsertSellerProfile(data.user.id, {
@@ -87,8 +119,9 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
             .catch(() => {});
           onAuthSuccess?.(data.user);
         } else {
+          setPendingVerifyEmail(cleanEmail);
           setInfoMsg(
-            `Account created! Verify email "${email.trim()}" (if enabled) and login with Email or ${cleanPhone}.`,
+            `Account created! Verify email "${cleanEmail}" (if enabled) and login with Email or ${cleanPhone}.`,
           );
           setLoginIdentifier(cleanPhone);
           setAuthTab('login');
@@ -99,7 +132,13 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
           email: resolvedEmail,
           password,
         });
-        if (signInErr) throw signInErr;
+        if (signInErr) {
+          if (/email not confirmed/i.test(signInErr.message || '')) {
+            setPendingVerifyEmail(resolvedEmail);
+          }
+          throw signInErr;
+        }
+        setRememberedLoginIdentifier(loginIdentifier);
         if (data.user) {
           await dataService
             .upsertSellerProfile(data.user.id, {
@@ -113,7 +152,9 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
       }
     } catch (err) {
       const msg = err.message || 'Authentication failed';
-      if (/already registered|already exists/i.test(msg)) {
+      if (/invalid login credentials/i.test(msg)) {
+        setError('Incorrect Email/Mobile or Password.');
+      } else if (/already registered|already exists/i.test(msg)) {
         setAuthTab('login');
         setLoginIdentifier(email.trim());
         setError('Email already registered. Please login.');
@@ -149,6 +190,54 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
     }
   };
 
+  const handleResendVerification = async () => {
+    if (!pendingVerifyEmail) return;
+    setError('');
+    setBusy(true);
+    try {
+      const supabase = getSupabaseClient();
+      if (!supabase) throw new Error('Database not connected.');
+      const { error: resendErr } = await supabase.auth.resend({
+        type: 'signup',
+        email: pendingVerifyEmail,
+      });
+      if (resendErr) throw resendErr;
+      setInfoMsg(`Verification link dubara "${pendingVerifyEmail}" par bhej diya gaya hai.`);
+    } catch (err) {
+      setError(err.message || 'Could not resend verification email.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateRecoveredPassword = async (e) => {
+    e.preventDefault();
+    setError('');
+    setInfoMsg('');
+    if (password.length < 6) {
+      setError('Password kam se kam 6 characters ka hona chahiye.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Dono passwords match nahi kar rahe hain.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const supabase = getSupabaseClient();
+      if (!supabase) throw new Error('Database not connected.');
+      const { data, error: updErr } = await supabase.auth.updateUser({ password });
+      if (updErr) throw updErr;
+      setPassword('');
+      setConfirmPassword('');
+      onRecoveryComplete?.(data?.user);
+    } catch (err) {
+      setError(err.message || 'Could not update password.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-paper flex items-center justify-center p-4">
       <div className="w-full max-w-md space-y-6">
@@ -165,7 +254,58 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
         </div>
 
         <div className="bg-surface border border-line rounded-2xl shadow-xs p-6">
-          {showSetup ? (
+          {recoveryMode ? (
+            <form onSubmit={handleUpdateRecoveredPassword} className="space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-ink">Set New Password</h2>
+                <p className="text-xs text-ink-subtle mt-0.5">
+                  Apne seller account ke liye naya password enter karein.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="new-password" className="block text-xs font-medium text-ink-muted mb-1">
+                  New Password
+                </label>
+                <input
+                  id="new-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Min 6 characters"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-line-strong bg-input-bg text-ink placeholder:text-ink-subtle text-sm focus:outline-none focus:ring-2 focus:ring-sage/30 focus:border-sage"
+                />
+              </div>
+              <div>
+                <label htmlFor="confirm-password" className="block text-xs font-medium text-ink-muted mb-1">
+                  Confirm Password
+                </label>
+                <input
+                  id="confirm-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-line-strong bg-input-bg text-ink placeholder:text-ink-subtle text-sm focus:outline-none focus:ring-2 focus:ring-sage/30 focus:border-sage"
+                />
+              </div>
+              {error && (
+                <p className="text-xs font-medium text-rosewood-ink bg-rosewood-soft border border-rosewood-border rounded-lg px-3 py-2">
+                  {error}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-2.5 rounded-lg bg-sage text-surface text-sm font-semibold hover:bg-sage-hover disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {busy ? 'Saving...' : 'Save New Password'}
+              </button>
+            </form>
+          ) : showSetup ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-ink flex items-center gap-2">
@@ -353,17 +493,45 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
                       </button>
                     )}
                   </div>
-                  <input
-                    id="auth-password"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Min 6 characters"
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-line-strong bg-input-bg text-ink placeholder:text-ink-subtle text-sm focus:outline-none focus:ring-2 focus:ring-sage/30 focus:border-sage"
-                  />
+                  <div className="relative">
+                    <input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Min 6 characters"
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-lg border border-line-strong bg-input-bg text-ink placeholder:text-ink-subtle text-sm focus:outline-none focus:ring-2 focus:ring-sage/30 focus:border-sage"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="p-1.5 text-ink-subtle hover:text-ink absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
+
+                <label
+                  htmlFor="remember-device"
+                  className="flex items-center gap-2 text-xs text-ink-muted cursor-pointer select-none"
+                >
+                  <input
+                    id="remember-device"
+                    type="checkbox"
+                    checked={rememberDevice}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setRememberDevice(next);
+                      setRememberDevicePref(next);
+                    }}
+                    className="rounded border-line-strong accent-sage cursor-pointer"
+                  />
+                  <span>Remember this device</span>
+                </label>
 
                 {infoMsg && (
                   <p className="text-xs font-medium text-moss-ink bg-moss-soft border border-moss-border rounded-lg px-3 py-2">
@@ -375,6 +543,17 @@ export function AuthGate({ onEnterLocalMode, onAuthSuccess }) {
                   <p className="text-xs font-medium text-rosewood-ink bg-rosewood-soft border border-rosewood-border rounded-lg px-3 py-2">
                     {error}
                   </p>
+                )}
+
+                {pendingVerifyEmail && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleResendVerification}
+                    className="text-xs font-semibold text-sage-ink hover:underline cursor-pointer"
+                  >
+                    Resend verification email to {pendingVerifyEmail}
+                  </button>
                 )}
 
                 <button

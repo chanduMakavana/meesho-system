@@ -2,7 +2,6 @@ import React from 'react';
 import { ImagePlus, Package, Store } from 'lucide-react';
 
 const COURIER_STYLES = {
-  ValmoPlus: 'bg-[#EAEAF2] text-[#45435E] border-[#D4D4E3]',
   Valmo: 'bg-sage-soft text-sage-ink border-sage-border',
   Delhivery: 'bg-clay-soft text-clay-ink border-clay-border',
   Shadowfax: 'bg-ochre-soft text-ochre-ink border-ochre-border',

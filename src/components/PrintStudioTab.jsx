@@ -70,6 +70,7 @@ export function PrintStudioTab({
   const [pdfBuffersMap, setPdfBuffersMap] = useState(() => new Map());
   const [reattachTargetBatch, setReattachTargetBatch] = useState(null);
   const reattachRef = useRef(null);
+  const previewIframeRef = useRef(null);
 
   useEffect(() => {
     if (initialConfig?.layout) setLayout(initialConfig.layout);
@@ -108,6 +109,22 @@ export function PrintStudioTab({
       active = false;
     };
   }, [activeLabelBatches]);
+
+  useEffect(() => {
+    setPreviewUrl('');
+  }, [
+    layout,
+    sortBy,
+    storeFilter,
+    dispatchFilter,
+    courierFilter,
+    stateFilter,
+    paymentFilter,
+    excludePacked,
+    includePhotoStrip,
+    cropOffsetPt,
+    activeBatches,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -501,8 +518,8 @@ export function PrintStudioTab({
                           </div>
                           <input
                             type="range"
-                            min={-15}
-                            max={25}
+                            min={-25}
+                            max={35}
                             step={1}
                             value={cropOffsetPt}
                             onChange={(e) => setCropOffsetPt(Number(e.target.value))}
@@ -544,22 +561,45 @@ export function PrintStudioTab({
         <div className="px-4 py-2.5 border-b border-line flex items-center justify-between bg-surface-alt/55">
           <span className="text-xs font-semibold text-ink-muted">Print Preview</span>
           {previewUrl && (
-            <a
-              href={previewUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="text-xs font-medium text-sage-ink hover:underline"
-            >
-              Open Tab
-            </a>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    previewIframeRef.current?.contentWindow?.focus();
+                    previewIframeRef.current?.contentWindow?.print();
+                  } catch {
+                    window.open(previewUrl, '_blank', 'noopener,noreferrer');
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-sage-ink hover:underline cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print
+              </button>
+              <a
+                href={previewUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs font-medium text-ink-muted hover:text-ink hover:underline"
+              >
+                Open Tab
+              </a>
+            </div>
           )}
         </div>
         {previewUrl ? (
-          <iframe
-            title="Generated PDF Preview"
-            src={previewUrl}
-            className="w-full flex-1 min-h-[520px] border-0"
-          />
+          <>
+            <iframe
+              ref={previewIframeRef}
+              title="Generated PDF Preview"
+              src={previewUrl}
+              className="w-full flex-1 min-h-[500px] border-0"
+            />
+            <div className="px-4 py-1.5 bg-surface-alt/40 border-t border-line text-[11px] text-ink-subtle sm:hidden">
+              Mobile par preview blank dikhe to upar Open Tab ya Download PDF use karein.
+            </div>
+          </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-ink-subtle">
             <Printer className="w-10 h-10 mb-2 text-line-strong" />

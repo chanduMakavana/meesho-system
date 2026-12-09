@@ -7,10 +7,18 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
-    proxy: {
-      '/api': 'http://localhost:3456',
-      '/uploads': 'http://localhost:3456',
-      '/data': 'http://localhost:3456',
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          icons: ['lucide-react'],
+          supabase: ['@supabase/supabase-js'],
+          'pdf-lib': ['pdf-lib'],
+          pdfjs: ['pdfjs-dist'],
+        },
+      },
     },
   },
 });

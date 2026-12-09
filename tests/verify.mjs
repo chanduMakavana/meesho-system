@@ -7,10 +7,20 @@ import {
 } from '../src/lib/samplePdf.js';
 import { parseMeeshoPdfBuffer } from '../src/lib/pdfParser.js';
 import { generateExportPdf } from '../src/lib/pdfGenerator.js';
-import { normalizeOrderNo, reconcileWorkspaceOrders } from '../src/lib/dispatchMatcher.js';
+import {
+  normalizeOrderNo,
+  reconcileWorkspaceOrders,
+  resolveSyncedWorkspaceBatchIds,
+} from '../src/lib/dispatchMatcher.js';
 import { parseMeeshoSlaInput } from '../src/lib/slaParser.js';
-import { normalizeProductKey } from '../src/lib/productKey.js';
-import { normalizeIndianPhone, parseSupabaseCredentials } from '../src/lib/supabaseClient.js';
+import { findProductForItem, normalizeProductKey } from '../src/lib/productKey.js';
+import { stateFromPincode } from '../src/lib/indiaStates.js';
+import {
+  getRememberDevicePref,
+  getRememberedLoginIdentifier,
+  normalizeIndianPhone,
+  parseSupabaseCredentials,
+} from '../src/lib/supabaseClient.js';
 import { dataService, DEFAULT_STORAGE_SETTINGS } from '../src/lib/dataService.js';
 
 const TINY_PNG_DATA_URL =
@@ -479,6 +489,76 @@ Valmo
   assert.equal(usage.photoCount, 2);
   assert.equal(usage.cloudPdfCount, 0);
   assert(usage.totalMb >= 0 && usage.totalMb < 1);
+
+  console.log('10. Testing case-insensitive SKU matching, multi-item export, PIN & parser fixes...');
+  assert.equal(findProductForItem(products, { sku: 'razahx1_' })?.id, 'p1');
+  assert.equal(stateFromPincode('795001'), 'Manipur');
+  assert.equal(stateFromPincode('799001'), 'Tripura');
+  assert.equal(stateFromPincode('791111'), 'Arunachal Pradesh');
+
+  const multiItemOrder = {
+    ...parsed.orders[0],
+    items: [
+      { ...parsed.orders[0].items[0], sku: 'rAzAhX1_', qty: 1 },
+      { sku: 'cgJ4J1sJ', size: 'Free Size', qty: 1, color: 'Pink', orderNo: parsed.orders[0].orderNo },
+    ],
+    totalQty: 2,
+  };
+  const multiBytes = await generateExportPdf({
+    sourcePdfBuffer: samplePdfBytes,
+    orders: [multiItemOrder],
+    products,
+    layout: 'thermal_4x6',
+  });
+  assert.equal((await PDFDocument.load(multiBytes)).getPageCount(), 1);
+
+  const guardDoc = await PDFDocument.create();
+  const gPage = guardDoc.addPage([595.28, 841.89]);
+  gPage.drawText('Customer Address', { x: 22, y: 812, size: 9 });
+  gPage.drawText('Guard Buyer', { x: 22, y: 797, size: 11 });
+  gPage.drawText('Jaipur Rajasthan 302001', { x: 22, y: 782, size: 9 });
+  gPage.drawText('Prepaid: Do not collect cash', { x: 252, y: 809, size: 11 });
+  gPage.drawText('Valmo', { x: 252, y: 776, size: 14 });
+  gPage.drawText('VL1122334455', { x: 350, y: 608, size: 12 });
+  gPage.drawText('SKU', { x: 22, y: 515, size: 9 });
+  gPage.drawText('Size', { x: 205, y: 515, size: 9 });
+  gPage.drawText('Qty', { x: 295, y: 515, size: 9 });
+  gPage.drawText('Color', { x: 345, y: 515, size: 9 });
+  gPage.drawText('Order No.', { x: 435, y: 515, size: 9 });
+  gPage.drawText('rAzAhX1_', { x: 22, y: 495, size: 9 });
+  gPage.drawText('Free Size', { x: 205, y: 495, size: 9 });
+  gPage.drawText('1', { x: 298, y: 495, size: 9 });
+  gPage.drawText('Black', { x: 345, y: 495, size: 9 });
+  gPage.drawText('1234567890123456_1', { x: 435, y: 495, size: 9 });
+  gPage.drawText('Description', { x: 22, y: 480, size: 8 });
+  gPage.drawText('TAX INVOICE', { x: 265, y: 465, size: 10 });
+  const guardParsed = await parseMeeshoPdfBuffer(await guardDoc.save(), pdfjsLib);
+  assert.equal(guardParsed.orders[0].items[0].sku, 'rAzAhX1_');
+  assert.equal(guardParsed.orders[0].customerState, 'Rajasthan');
+
+  console.log('11. Testing cross-device latest PDF workspace sync & Remember Device helpers...');
+  assert.equal(getRememberDevicePref(), true);
+  assert.equal(getRememberedLoginIdentifier(), '');
+
+  const day1Old = { id: 'old_day1', uploadedAt: '2026-12-08T10:00:00.000Z' };
+  const day2New = { id: 'new_day2', uploadedAt: '2026-12-09T09:00:00.000Z' };
+  const day2StoreB = { id: 'new_day2_b', uploadedAt: '2026-12-09T11:30:00.000Z' };
+
+  const initSync = resolveSyncedWorkspaceBatchIds({
+    bList: [day2New, day1Old],
+    storedWorkspace: { ids: ['old_day1'], syncedAt: Date.parse(day1Old.uploadedAt) },
+    isInitialLoad: true,
+  });
+  assert.deepEqual(initSync.nextIds, ['new_day2']);
+
+  const liveSync = resolveSyncedWorkspaceBatchIds({
+    bList: [day2StoreB, day2New, day1Old],
+    knownBatchIds: new Set(['new_day2', 'old_day1']),
+    currentActiveIds: ['new_day2'],
+    isInitialLoad: false,
+  });
+  assert.deepEqual(liveSync.nextIds, ['new_day2_b', 'new_day2']);
+  assert.deepEqual(liveSync.newlySyncedIds, ['new_day2_b']);
 
   console.log('ALL SUPABASE, MANIFEST, SLA, STORAGE SAVER, MULTI-STORE & PDF ENGINE TESTS PASSED!');
 }

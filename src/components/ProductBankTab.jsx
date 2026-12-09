@@ -1,10 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ImageOff, Search, Trash2 } from 'lucide-react';
 import { ProductThumb } from './BadgeHelpers.jsx';
 
 export function ProductBankTab({ products, onEditProduct, onDeleteProduct }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('ALL');
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return undefined;
+    const t = setTimeout(() => setConfirmDeleteId(null), 3000);
+    return () => clearTimeout(t);
+  }, [confirmDeleteId]);
 
   const stats = useMemo(() => {
     const missing = products.filter((p) => !p.imageDataUrl).length;
@@ -110,15 +117,22 @@ export function ProductBankTab({ products, onEditProduct, onDeleteProduct }) {
                   <button
                     type="button"
                     onClick={() => {
-                      if (window.confirm(`Delete "${p.nickname || p.sku}"?`)) {
-                        onDeleteProduct(p);
+                      if (confirmDeleteId !== p.id) {
+                        setConfirmDeleteId(p.id);
+                        return;
                       }
+                      setConfirmDeleteId(null);
+                      onDeleteProduct(p);
                     }}
-                    title="Delete product"
+                    title={confirmDeleteId === p.id ? 'Click again to confirm delete' : 'Delete product'}
                     aria-label={`Delete ${p.nickname || p.sku}`}
-                    className="p-1.5 rounded-lg text-ink-subtle hover:text-rosewood hover:bg-rosewood-soft cursor-pointer"
+                    className={`rounded-lg cursor-pointer transition-colors ${
+                      confirmDeleteId === p.id
+                        ? 'px-2 py-1 text-[11px] font-semibold bg-rosewood text-surface hover:bg-rosewood-hover'
+                        : 'p-1.5 text-ink-subtle hover:text-rosewood hover:bg-rosewood-soft'
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4" />
+                    {confirmDeleteId === p.id ? 'Confirm?' : <Trash2 className="w-4 h-4" />}
                   </button>
                 )}
               </div>
