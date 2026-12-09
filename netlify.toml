@@ -1,0 +1,14 @@
+# Netlify build configuration for Meesho Seller System (Vite + React + Supabase)
+# Redirects and HTTP headers are in public/_redirects and public/_headers
+# so both Git-linked Netlify builds and manual dist/ uploads stay identical.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+[dev]
+  command = "npm run dev"
+  port = 5173

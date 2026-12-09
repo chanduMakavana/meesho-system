@@ -36,6 +36,11 @@ import {
   summarizeBatchesWorkspace,
 } from './lib/dispatchMatcher.js';
 import { parseMeeshoSlaInput } from './lib/slaParser.js';
+import {
+  hasSpecialAuthOrSyncParams,
+  pathForTab,
+  readTabFromLocation,
+} from './lib/routeTab.js';
 import { AuthGate } from './components/AuthGate.jsx';
 import { OverviewTab } from './components/OverviewTab.jsx';
 import { PrintStudioTab } from './components/PrintStudioTab.jsx';
@@ -47,15 +52,6 @@ import { ProductEditModal } from './components/ProductEditModal.jsx';
 import { SlaSyncModal } from './components/SlaSyncModal.jsx';
 import { AccountModal } from './components/AccountModal.jsx';
 import { HelpModal } from './components/HelpModal.jsx';
-
-const VALID_TABS = new Set(['overview', 'print', 'pack', 'products', 'history', 'analytics']);
-
-function readTabFromHash() {
-  if (typeof window === 'undefined') return 'overview';
-  const raw = (window.location.hash || '').replace(/^#/, '');
-  if (!raw || raw.startsWith('sla_sync=')) return 'overview';
-  return VALID_TABS.has(raw) ? raw : 'overview';
-}
 
 function getWorkspaceStorageKey(uid) {
   return `meesho_workspace_batches_v1_${uid || 'local'}`;
@@ -97,13 +93,15 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(() => Boolean(getSupabaseClient()));
   const [passwordRecovery, setPasswordRecovery] = useState(false);
 
-  const [activeTab, setActiveTabState] = useState(() => readTabFromHash());
+  const [activeTab, setActiveTabState] = useState(() =>
+    typeof window !== 'undefined' ? readTabFromLocation(window.location) : 'overview',
+  );
   const setActiveTab = useCallback((nextTab) => {
     setActiveTabState(nextTab);
-    if (typeof window !== 'undefined') {
-      const current = window.location.hash || '';
-      if (!current.startsWith('#sla_sync=')) {
-        window.history.replaceState(null, '', `#${nextTab}`);
+    if (typeof window !== 'undefined' && !hasSpecialAuthOrSyncParams(window.location)) {
+      const targetPath = pathForTab(nextTab);
+      if (window.location.pathname !== targetPath || window.location.hash) {
+        window.history.replaceState(null, '', targetPath);
       }
     }
   }, []);
@@ -153,19 +151,20 @@ export default function App() {
       showToast('success', 'Internet restored — syncing data');
     };
     const onOffline = () => setIsOnline(false);
-    const onHashChange = () => {
-      const hash = window.location.hash || '';
-      if (!hash.startsWith('#sla_sync=')) {
-        setActiveTabState(readTabFromHash());
+    const onRouteChange = () => {
+      if (!hasSpecialAuthOrSyncParams(window.location)) {
+        setActiveTabState(readTabFromLocation(window.location));
       }
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
-    window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
-      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
     };
   }, [showToast]);
 

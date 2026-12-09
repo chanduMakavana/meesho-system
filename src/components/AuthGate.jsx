@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, Database, Eye, EyeOff, HelpCircle, Package, Settings } from 'lucide-react';
 import schemaSql from '../../supabase/schema.sql?raw';
 import {
@@ -41,6 +41,21 @@ export function AuthGate({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const errDesc =
+      hashParams.get('error_description') ||
+      searchParams.get('error_description') ||
+      hashParams.get('error') ||
+      searchParams.get('error');
+    if (errDesc) {
+      setError(errDesc.replace(/\+/g, ' '));
+      window.history.replaceState(null, '', window.location.pathname || '/');
+    }
+  }, []);
 
   const handleCopySql = async () => {
     try {
@@ -93,10 +108,13 @@ export function AuthGate({
           );
         }
 
+        const redirectOrigin =
+          typeof window !== 'undefined' ? window.location.origin : undefined;
         const { data, error: signUpErr } = await supabase.auth.signUp({
           email: cleanEmail,
           password,
           options: {
+            ...(redirectOrigin ? { emailRedirectTo: redirectOrigin } : {}),
             data: { store_name: storeName.trim(), phone: cleanPhone },
           },
         });
@@ -198,9 +216,12 @@ export function AuthGate({
     try {
       const supabase = getSupabaseClient();
       if (!supabase) throw new Error('Database not connected.');
+      const redirectOrigin =
+        typeof window !== 'undefined' ? window.location.origin : undefined;
       const { error: resendErr } = await supabase.auth.resend({
         type: 'signup',
         email: pendingVerifyEmail,
+        ...(redirectOrigin ? { options: { emailRedirectTo: redirectOrigin } } : {}),
       });
       if (resendErr) throw resendErr;
       setInfoMsg(`Verification link dubara "${pendingVerifyEmail}" par bhej diya gaya hai.`);

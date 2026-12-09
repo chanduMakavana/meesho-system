@@ -10,4 +10,4 @@ Is chhoti Chrome Extension se aap apne har Chrome Profile (alag-alag Meesho acco
 ## Use Kaise Karein
 1. Meesho Supplier Panel (`supplier.meesho.com`) par **Ready to Ship** table kholein.
 2. Extension icon par click karein → **Open & Sync** dabaye.
-3. Aapki site (`http://localhost:3456`) automatically khul kar har `Sub-order ID` par exact **SLA Today (`04 Dec`)** aur **Upcoming (`05 Dec`)** apply kar degi.
+3. Aapki site (`https://meesho-system.netlify.app` — ya popup me koi aur URL) automatically khul kar har `Sub-order ID` par exact **SLA Today (`04 Dec`)** aur **Upcoming (`05 Dec`)** apply kar degi.

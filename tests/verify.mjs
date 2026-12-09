@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PDFDocument } from 'pdf-lib';
 import {
@@ -28,6 +30,11 @@ import {
   buildRtoCsvString,
   parseProductBackupJson,
 } from '../src/lib/exportHelpers.js';
+import {
+  hasSpecialAuthOrSyncParams,
+  pathForTab,
+  readTabFromLocation,
+} from '../src/lib/routeTab.js';
 
 const TINY_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQI12P8z8BQz0AEYBxVSF8FABJAAwH6oL8SAAAAAElFTkSuQmCC';
@@ -598,6 +605,38 @@ Valmo
   const parsedBackup = parseProductBackupJson(backupJson);
   assert.equal(parsedBackup[0].imageDataUrl, TINY_PNG_DATA_URL);
   assert.equal(parsedBackup.find((p) => p.sku === 'BAD_IMG')?.imageDataUrl, '');
+
+  console.log('13. Testing Netlify SPA clean-path routing, manifest & deploy config...');
+  assert.equal(readTabFromLocation({ pathname: '/analytics', hash: '' }), 'analytics');
+  assert.equal(readTabFromLocation({ pathname: '/products/', hash: '' }), 'products');
+  assert.equal(readTabFromLocation({ pathname: '/', hash: '#history' }), 'history');
+  assert.equal(
+    readTabFromLocation({ pathname: '/', hash: '#sla_sync=abc123' }),
+    'overview',
+  );
+  assert.equal(
+    hasSpecialAuthOrSyncParams({ pathname: '/', hash: '#access_token=xyz', search: '' }),
+    true,
+  );
+  assert.equal(
+    hasSpecialAuthOrSyncParams({ pathname: '/', hash: '', search: '?code=pkce123' }),
+    true,
+  );
+  assert.equal(pathForTab('overview'), '/');
+  assert.equal(pathForTab('analytics'), '/analytics');
+
+  const redirectsText = await fs.readFile(path.resolve('public/_redirects'), 'utf8');
+  assert(redirectsText.includes('/assets/*'));
+  assert(redirectsText.includes('/*'));
+  assert(redirectsText.includes('/index.html'));
+  const headersText = await fs.readFile(path.resolve('public/_headers'), 'utf8');
+  assert(headersText.includes('/manifest.webmanifest'));
+  assert(headersText.includes('application/manifest+json'));
+  const manifestObj = JSON.parse(
+    await fs.readFile(path.resolve('public/manifest.webmanifest'), 'utf8'),
+  );
+  assert(manifestObj.icons.some((i) => i.src === '/icon-192.png' && i.type === 'image/png'));
+  assert(manifestObj.icons.some((i) => i.src === '/icon-512.png' && i.type === 'image/png'));
 
   console.log('ALL SUPABASE, MANIFEST, SLA, STORAGE SAVER, MULTI-STORE & PDF ENGINE TESTS PASSED!');
 }

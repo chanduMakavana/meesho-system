@@ -158,7 +158,8 @@ syncBtn.addEventListener('click', () => {
   const combined = mergeUniqueRows(queuedRows, currentRows);
   if (!combined.length) return;
   const payload = { type: 'meesho_sla_v1', storeName: '', rows: combined };
-  const baseUrl = siteUrlInput.value.trim().replace(/\/+$/, '') || 'http://localhost:3456';
+  const baseUrl =
+    siteUrlInput.value.trim().replace(/\/+$/, '') || 'https://meesho-system.netlify.app';
   queuedRows = [];
   chrome.storage?.local?.set({ omsSiteUrl: baseUrl, slaQueueRows: [] });
   const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));

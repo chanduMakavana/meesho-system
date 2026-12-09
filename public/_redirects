@@ -1,0 +1,6 @@
+# Return real 404 for missing hashed chunks instead of HTML fallback
+/assets/*     /404.html     404
+# Map legacy /favicon.ico requests cleanly to the vector app icon
+/favicon.ico  /icon.svg     200
+# SPA fallback so clean routes (/analytics, /products, /history, etc.) work on reload
+/*            /index.html   200
