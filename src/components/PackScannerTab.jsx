@@ -1,12 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Package,
   QrCode,
   RotateCcw,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { findProductForItem } from '../lib/productKey.js';
 import {
@@ -54,8 +56,30 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
   const [selectedOrderKey, setSelectedOrderKey] = useState(null);
   const [scanAlert, setScanAlert] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState('');
   const inputRef = useRef(null);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
   const audioCtxRef = useRef(null);
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+    setCameraOpen(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        for (const track of streamRef.current.getTracks()) track.stop();
+      }
+    };
+  }, []);
 
   const allOrders = workspace?.orders || [];
   const stores = workspace?.stores || [];
@@ -90,9 +114,8 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
 
   if (!workspace || !allOrders.length) return null;
 
-  const handleScanSubmit = async (e) => {
-    e.preventDefault();
-    const raw = scanInput.trim();
+  const processScannedCode = async (rawCode) => {
+    const raw = String(rawCode || '').trim();
     const qNorm = normalizeAwb(raw);
     const qOrder = normalizeOrderNo(raw);
     if (!qNorm) return;
@@ -171,6 +194,81 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
     inputRef.current?.focus();
   };
 
+  const handleScanSubmit = async (e) => {
+    e.preventDefault();
+    await processScannedCode(scanInput);
+  };
+
+  const handleToggleCamera = async () => {
+    if (cameraOpen) {
+      stopCamera();
+      return;
+    }
+    setCameraError('');
+    if (!navigator?.mediaDevices?.getUserMedia) {
+      setCameraError('Camera access browser mein available nahi hai (HTTPS ya localhost par open karein).');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      if (!('BarcodeDetector' in window)) {
+        setCameraError(
+          'Live auto-barcode detection sirf Chrome/Edge par chalta hai; USB scanner ya manual entry use karein.',
+        );
+      }
+    } catch (err) {
+      setCameraError(err.message || 'Camera open nahi ho saka. Permission check karein.');
+      stopCamera();
+    }
+  };
+
+  useEffect(() => {
+    if (!cameraOpen || !('BarcodeDetector' in window)) return undefined;
+    let active = true;
+    let detector;
+    try {
+      detector = new window.BarcodeDetector({
+        formats: ['code_128', 'code_39', 'qr_code', 'ean_13', 'itf', 'codabar'],
+      });
+    } catch {
+      return undefined;
+    }
+
+    const timer = setInterval(async () => {
+      if (!active || !videoRef.current || videoRef.current.readyState < 2) return;
+      try {
+        const codes = await detector.detect(videoRef.current);
+        const val = codes?.[0]?.rawValue;
+        if (val) {
+          stopCamera();
+          processScannedCode(val);
+        }
+      } catch {
+        // Ignore single frame errors
+      }
+    }, 240);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [cameraOpen]);
+
+  useEffect(() => {
+    if (cameraOpen && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [cameraOpen]);
+
   const firstItem = activeOrder?.items?.[0] || {};
   const activeProduct = activeOrder ? findProductForItem(products, firstItem) : null;
   const imgUrl = activeProduct?.imageDataUrl || '';
@@ -206,12 +304,45 @@ export function PackScannerTab({ workspace, products, onTogglePacked, onEditProd
               className="flex-1 px-3.5 py-2.5 rounded-lg border border-line-strong bg-input-bg text-ink placeholder:text-ink-subtle font-mono text-sm focus:outline-none focus:ring-2 focus:ring-sage/30 focus:border-sage"
             />
             <button
+              type="button"
+              onClick={handleToggleCamera}
+              title={cameraOpen ? 'Close camera' : 'Scan barcode/QR with phone camera'}
+              className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
+                cameraOpen
+                  ? 'bg-rosewood-soft text-rosewood-ink border-rosewood-border'
+                  : 'border-line-strong bg-surface text-ink-muted hover:bg-surface-hover hover:text-ink'
+              }`}
+            >
+              {cameraOpen ? <X className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+              <span className="hidden sm:inline">{cameraOpen ? 'Stop' : 'Camera'}</span>
+            </button>
+            <button
               type="submit"
               className="px-4 py-2.5 rounded-lg bg-sage text-surface text-xs sm:text-sm font-semibold hover:bg-sage-hover cursor-pointer transition-colors"
             >
               Scan
             </button>
           </form>
+
+          {cameraOpen && (
+            <div className="mt-3 relative rounded-xl overflow-hidden border border-sage-border bg-ink">
+              <video
+                ref={videoRef}
+                muted
+                playsInline
+                className="w-full max-h-56 object-cover"
+              />
+              <div className="px-3 py-1.5 bg-surface/90 text-[11px] font-medium text-ink text-center">
+                Meesho label QR ya AWB barcode camera ke saamne rakhein...
+              </div>
+            </div>
+          )}
+
+          {cameraError && (
+            <p className="mt-2 text-xs text-ochre-ink bg-ochre-soft border border-ochre-border rounded-lg px-3 py-2">
+              {cameraError}
+            </p>
+          )}
 
           {scanAlert && (
             <div

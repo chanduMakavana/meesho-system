@@ -3,6 +3,7 @@ import {
   Calendar,
   Check,
   ClipboardList,
+  Download,
   FileText,
   FolderOpen,
   Layers,
@@ -20,6 +21,7 @@ export function HistoryTab({
   onToggleWorkspaceBatch,
   onCombineToday,
   onRenameStore,
+  onDownloadOriginalPdf,
   onDeleteBatch,
 }) {
   const [typeFilter, setTypeFilter] = useState('ALL');
@@ -246,6 +248,17 @@ export function HistoryTab({
                     <FolderOpen className="w-3.5 h-3.5" />
                     Open Only
                   </button>
+                  {onDownloadOriginalPdf && (
+                    <button
+                      type="button"
+                      onClick={() => onDownloadOriginalPdf(b)}
+                      title="Download original uploaded PDF"
+                      aria-label={`Download ${b.filename}`}
+                      className="p-2 rounded-lg border border-line-strong text-ink-muted hover:bg-surface-hover hover:text-ink cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

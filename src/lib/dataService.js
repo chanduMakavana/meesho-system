@@ -1286,4 +1286,233 @@ export const dataService = {
     await idbSet(LOCAL_BATCHES_KEY, remaining);
     return { deletedCount: expired.length, batches: remaining };
   },
+
+  async bulkToggleOrdersPacked({ mode, uid, batches = [], orders = [], packed }) {
+    const now = new Date().toISOString();
+    const targetBool = Boolean(packed);
+    const byBatch = new Map();
+    for (const o of orders) {
+      if (!o?.batchId) continue;
+      if (!byBatch.has(o.batchId)) byBatch.set(o.batchId, []);
+      byBatch.get(o.batchId).push(o);
+    }
+
+    const updatedBatchesMap = new Map();
+    for (const b of batches) {
+      const targets = byBatch.get(b.id);
+      if (!targets?.length) continue;
+      const orderNoSet = new Set(targets.map((t) => normalizeOrderNo(t.orderNo)));
+      const nextOrders = (b.orders || []).map((o) =>
+        orderNoSet.has(normalizeOrderNo(o.orderNo))
+          ? { ...o, packed: targetBool, packedAt: targetBool ? now : null }
+          : o,
+      );
+      updatedBatchesMap.set(b.id, {
+        ...b,
+        orders: nextOrders,
+        ...summarizeOrders(nextOrders),
+      });
+    }
+
+    if (mode === 'supabase') {
+      const supabase = getSupabaseClient();
+      if (!supabase || !uid) throw new Error('Not signed in');
+
+      const orderIds = orders.map((o) => o.id).filter(Boolean);
+      for (let i = 0; i < orderIds.length; i += 80) {
+        const slice = orderIds.slice(i, i + 80);
+        const { error } = await supabase
+          .from('orders')
+          .update({ packed: targetBool, packed_at: targetBool ? now : null })
+          .in('id', slice)
+          .eq('seller_id', uid);
+        if (error) throw error;
+      }
+
+      const noIdTargets = orders.filter((o) => !o.id && o.batchId && o.orderNo);
+      for (const t of noIdTargets) {
+        await supabase
+          .from('orders')
+          .update({ packed: targetBool, packed_at: targetBool ? now : null })
+          .eq('batch_id', t.batchId)
+          .eq('order_no', t.orderNo)
+          .eq('seller_id', uid);
+      }
+
+      await Promise.all(
+        [...updatedBatchesMap.values()].map((ub) =>
+          supabase
+            .from('batches')
+            .update({ packed_count: ub.packedCount })
+            .eq('id', ub.id)
+            .eq('seller_id', uid),
+        ),
+      );
+
+      return { updatedBatchesMap };
+    }
+
+    const list = await idbGet(LOCAL_BATCHES_KEY, []);
+    const nextList = list.map((b) => updatedBatchesMap.get(b.id) || b);
+    await idbSet(LOCAL_BATCHES_KEY, nextList);
+    return { updatedBatchesMap, batches: sortBatchesDesc(nextList) };
+  },
+
+  async upsertManualProduct({ mode, uid, product }) {
+    const cleanSku = String(product?.sku || '').trim();
+    if (!cleanSku) throw new Error('SKU code is required.');
+    const now = new Date().toISOString();
+    const record = {
+      id: randomId(),
+      productKey: normalizeProductKey({
+        sku: cleanSku,
+        description: product.description,
+        color: product.color,
+      }),
+      sku: cleanSku,
+      aliases: Array.isArray(product.aliases)
+        ? [...new Set(product.aliases.map((a) => String(a).trim()).filter(Boolean))]
+        : [],
+      description: String(product.description || '').trim(),
+      color: String(product.color || '').trim(),
+      size: String(product.size || '').trim(),
+      nickname: String(product.nickname || '').trim(),
+      rackLocation: String(product.rackLocation || '').trim(),
+      imageDataUrl: product.imageDataUrl || '',
+      seenCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (mode === 'supabase') {
+      const supabase = getSupabaseClient();
+      if (!supabase || !uid) throw new Error('Not signed in');
+      const { data, error } = await supabase
+        .from('products')
+        .upsert(mapProductToRow(record, uid), { onConflict: 'seller_id,product_key' })
+        .select('*')
+        .single();
+      if (error) throw error;
+      return mapProductFromRow(data);
+    }
+
+    const list = await idbGet(LOCAL_PRODUCTS_KEY, []);
+    const existingIdx = list.findIndex((p) => p.productKey === record.productKey);
+    const next =
+      existingIdx >= 0
+        ? list.map((p, i) => (i === existingIdx ? { ...p, ...record, id: p.id } : p))
+        : [record, ...list];
+    await idbSet(LOCAL_PRODUCTS_KEY, next);
+    return existingIdx >= 0 ? next[existingIdx] : record;
+  },
+
+  async importProductsBackup({ mode, uid, entries = [], existingProducts = [] }) {
+    if (!entries.length) return { importedCount: 0, products: existingProducts };
+    const now = new Date().toISOString();
+    const byKey = new Map(existingProducts.map((p) => [p.productKey, { ...p }]));
+    const bySkuLower = new Map();
+    for (const p of byKey.values()) {
+      if (p.sku) bySkuLower.set(p.sku.trim().toLowerCase(), p);
+    }
+
+    const touched = [];
+    for (const entry of entries) {
+      const key = entry.productKey || normalizeProductKey(entry);
+      const skuLower = String(entry.sku || '').trim().toLowerCase();
+      const prev = byKey.get(key) || (skuLower ? bySkuLower.get(skuLower) : null);
+
+      const merged = prev
+        ? {
+            ...prev,
+            nickname: entry.nickname || prev.nickname || '',
+            rackLocation: entry.rackLocation || prev.rackLocation || '',
+            color: entry.color || prev.color || '',
+            size: entry.size || prev.size || '',
+            description: entry.description || prev.description || '',
+            imageDataUrl: entry.imageDataUrl || prev.imageDataUrl || '',
+            aliases: [...new Set([...(prev.aliases || []), ...(entry.aliases || [])])],
+            updatedAt: now,
+          }
+        : {
+            id: randomId(),
+            productKey: key,
+            sku: entry.sku || '',
+            aliases: entry.aliases || [],
+            description: entry.description || '',
+            color: entry.color || '',
+            size: entry.size || '',
+            nickname: entry.nickname || '',
+            rackLocation: entry.rackLocation || '',
+            imageDataUrl: entry.imageDataUrl || '',
+            seenCount: 1,
+            createdAt: now,
+            updatedAt: now,
+          };
+
+      byKey.set(merged.productKey, merged);
+      if (merged.sku) bySkuLower.set(merged.sku.trim().toLowerCase(), merged);
+      touched.push(merged);
+    }
+
+    if (mode === 'supabase') {
+      const supabase = getSupabaseClient();
+      if (!supabase || !uid) throw new Error('Not signed in');
+      const rows = touched.map((p) => mapProductToRow(p, uid));
+      for (let i = 0; i < rows.length; i += 40) {
+        const slice = rows.slice(i, i + 40);
+        const { error } = await supabase
+          .from('products')
+          .upsert(slice, { onConflict: 'seller_id,product_key' });
+        if (error) throw error;
+      }
+      const freshProducts = await fetchSupabaseProducts(supabase, uid);
+      return { importedCount: touched.length, products: freshProducts };
+    }
+
+    const nextProducts = [...byKey.values()];
+    await idbSet(LOCAL_PRODUCTS_KEY, nextProducts);
+    return { importedCount: touched.length, products: nextProducts };
+  },
+
+  // ---------------- Godown Stock & Returns/RTO Local Sync ----------------
+  loadInventoryMap(uid) {
+    try {
+      const raw = localStorage.getItem(`meesho_inventory_v1_${uid || 'local'}`);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  },
+
+  saveInventoryMap(uid, map) {
+    try {
+      localStorage.setItem(`meesho_inventory_v1_${uid || 'local'}`, JSON.stringify(map || {}));
+    } catch {
+      // Ignore quota
+    }
+  },
+
+  loadRtoLog(uid) {
+    try {
+      const raw = localStorage.getItem(`meesho_rto_v1_${uid || 'local'}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveRtoLog(uid, entries) {
+    try {
+      localStorage.setItem(
+        `meesho_rto_v1_${uid || 'local'}`,
+        JSON.stringify((entries || []).slice(0, 400)),
+      );
+    } catch {
+      // Ignore quota
+    }
+  },
 };

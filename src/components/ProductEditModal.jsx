@@ -13,6 +13,9 @@ export function ProductEditModal({
   onDeleted,
   onError,
 }) {
+  const isNew = Boolean(product?.isNew);
+  const [sku, setSku] = useState(product?.sku || '');
+  const [color, setColor] = useState(product?.color && product.color !== '-' ? product.color : '');
   const [nickname, setNickname] = useState(product?.nickname || '');
   const [rackLocation, setRackLocation] = useState(product?.rackLocation || '');
   const [aliasesText, setAliasesText] = useState((product?.aliases || []).join(', '));
@@ -26,6 +29,8 @@ export function ProductEditModal({
 
   useEffect(() => {
     setCurrentProduct(product);
+    setSku(product?.sku || '');
+    setColor(product?.color && product.color !== '-' ? product.color : '');
     setNickname(product?.nickname || '');
     setRackLocation(product?.rackLocation || '');
     setAliasesText((product?.aliases || []).join(', '));
@@ -65,15 +70,19 @@ export function ProductEditModal({
     setUploading(true);
     try {
       const imageDataUrl = await normalizeImageFileToDataUrl(fileOrBlob, 240);
-      await dataService.updateProduct({
-        mode,
-        uid,
-        productId: currentProduct.id,
-        patch: { imageDataUrl },
-      });
-      const updated = { ...currentProduct, imageDataUrl };
-      setCurrentProduct(updated);
-      onSaved(updated);
+      if (isNew || !currentProduct.id) {
+        setCurrentProduct((prev) => ({ ...prev, imageDataUrl }));
+      } else {
+        await dataService.updateProduct({
+          mode,
+          uid,
+          productId: currentProduct.id,
+          patch: { imageDataUrl },
+        });
+        const updated = { ...currentProduct, imageDataUrl };
+        setCurrentProduct(updated);
+        onSaved(updated);
+      }
     } catch (err) {
       onError?.(err.message);
     } finally {
@@ -85,15 +94,19 @@ export function ProductEditModal({
   const handleRemoveImage = async () => {
     setUploading(true);
     try {
-      await dataService.updateProduct({
-        mode,
-        uid,
-        productId: currentProduct.id,
-        patch: { imageDataUrl: '' },
-      });
-      const updated = { ...currentProduct, imageDataUrl: '' };
-      setCurrentProduct(updated);
-      onSaved(updated);
+      if (isNew || !currentProduct.id) {
+        setCurrentProduct((prev) => ({ ...prev, imageDataUrl: '' }));
+      } else {
+        await dataService.updateProduct({
+          mode,
+          uid,
+          productId: currentProduct.id,
+          patch: { imageDataUrl: '' },
+        });
+        const updated = { ...currentProduct, imageDataUrl: '' };
+        setCurrentProduct(updated);
+        onSaved(updated);
+      }
     } catch (err) {
       onError?.(err.message);
     } finally {
@@ -111,17 +124,23 @@ export function ProductEditModal({
         ...(!nickname && source.nickname ? { nickname: source.nickname } : {}),
         ...(!rackLocation && source.rackLocation ? { rackLocation: source.rackLocation } : {}),
       };
-      await dataService.updateProduct({
-        mode,
-        uid,
-        productId: currentProduct.id,
-        patch,
-      });
-      const updated = { ...currentProduct, ...patch };
-      setCurrentProduct(updated);
-      if (patch.nickname) setNickname(patch.nickname);
-      if (patch.rackLocation) setRackLocation(patch.rackLocation);
-      onSaved(updated);
+      if (isNew || !currentProduct.id) {
+        setCurrentProduct((prev) => ({ ...prev, ...patch }));
+        if (patch.nickname) setNickname(patch.nickname);
+        if (patch.rackLocation) setRackLocation(patch.rackLocation);
+      } else {
+        await dataService.updateProduct({
+          mode,
+          uid,
+          productId: currentProduct.id,
+          patch,
+        });
+        const updated = { ...currentProduct, ...patch };
+        setCurrentProduct(updated);
+        if (patch.nickname) setNickname(patch.nickname);
+        if (patch.rackLocation) setRackLocation(patch.rackLocation);
+        onSaved(updated);
+      }
     } catch (err) {
       onError?.(err.message);
     } finally {
@@ -137,17 +156,35 @@ export function ProductEditModal({
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const patch = { nickname, rackLocation, aliases };
-      await dataService.updateProduct({
-        mode,
-        uid,
-        productId: currentProduct.id,
-        patch,
-      });
-      const updated = { ...currentProduct, ...patch };
-      setCurrentProduct(updated);
-      onSaved(updated);
-      onClose();
+
+      if (isNew) {
+        const created = await dataService.upsertManualProduct({
+          mode,
+          uid,
+          product: {
+            sku,
+            color,
+            nickname,
+            rackLocation,
+            aliases,
+            imageDataUrl: currentProduct.imageDataUrl || '',
+          },
+        });
+        onSaved(created, true);
+        onClose();
+      } else {
+        const patch = { nickname, rackLocation, aliases };
+        await dataService.updateProduct({
+          mode,
+          uid,
+          productId: currentProduct.id,
+          patch,
+        });
+        const updated = { ...currentProduct, ...patch };
+        setCurrentProduct(updated);
+        onSaved(updated, false);
+        onClose();
+      }
     } catch (err) {
       onError?.(err.message);
     } finally {
@@ -172,7 +209,7 @@ export function ProductEditModal({
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-line">
           <div className="min-w-0">
             <h2 id="product-modal-title" className="text-base font-bold text-ink truncate">
-              {currentProduct.sku || 'Edit Product'}
+              {isNew ? 'Add New Product' : currentProduct.sku || 'Edit Product'}
             </h2>
             {currentProduct.description && (
               <p className="text-xs text-ink-subtle truncate mt-0.5">
@@ -278,6 +315,38 @@ export function ProductEditModal({
             </select>
           )}
 
+          {isNew && (
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label htmlFor="prod-sku" className="block text-xs font-medium text-ink-muted mb-1">
+                  SKU Code *
+                </label>
+                <input
+                  id="prod-sku"
+                  type="text"
+                  required
+                  value={sku}
+                  onChange={(e) => setSku(e.target.value)}
+                  placeholder="e.g. rAzAhX1_"
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-input-bg text-ink placeholder:text-ink-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-sage/30 focus:border-sage"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-color" className="block text-xs font-medium text-ink-muted mb-1">
+                  Color
+                </label>
+                <input
+                  id="prod-color"
+                  type="text"
+                  value={color}
+                  onChange={(e) => setColor(e.target.value)}
+                  placeholder="Black"
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-input-bg text-ink placeholder:text-ink-subtle text-sm focus:outline-none focus:ring-2 focus:ring-sage/30 focus:border-sage"
+                />
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
               <label htmlFor="prod-nickname" className="block text-xs font-medium text-ink-muted mb-1">
@@ -322,7 +391,7 @@ export function ProductEditModal({
           </div>
 
           <div className="flex items-center justify-between pt-3 border-t border-line">
-            {onDeleted ? (
+            {onDeleted && !isNew && currentProduct.id ? (
               <button
                 type="button"
                 disabled={saving || uploading}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Database, Eye, EyeOff, Package, Settings } from 'lucide-react';
+import { Check, Copy, Database, Eye, EyeOff, HelpCircle, Package, Settings } from 'lucide-react';
 import schemaSql from '../../supabase/schema.sql?raw';
 import {
   clearSavedSupabaseConfig,
@@ -21,6 +21,7 @@ export function AuthGate({
   onRecoveryComplete,
   onEnterLocalMode,
   onAuthSuccess,
+  onOpenHelp,
 }) {
   const activeConfig = getActiveSupabaseConfig();
   const [showSetup, setShowSetup] = useState(!activeConfig);
@@ -577,21 +578,33 @@ export function AuthGate({
                 >
                   Offline Mode
                 </button>
-                {!isEnvSupabaseConfigured() && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearSavedSupabaseConfig();
-                      setSupaUrl('');
-                      setSupaKey('');
-                      setShowSetup(true);
-                    }}
-                    className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
-                  >
-                    <Settings className="w-3 h-3" />
-                    Settings
-                  </button>
-                )}
+                <div className="flex items-center gap-3">
+                  {onOpenHelp && (
+                    <button
+                      type="button"
+                      onClick={onOpenHelp}
+                      className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                    >
+                      <HelpCircle className="w-3 h-3" />
+                      Guide
+                    </button>
+                  )}
+                  {!isEnvSupabaseConfigured() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearSavedSupabaseConfig();
+                        setSupaUrl('');
+                        setSupaKey('');
+                        setShowSetup(true);
+                      }}
+                      className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                    >
+                      <Settings className="w-3 h-3" />
+                      Settings
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

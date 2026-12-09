@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Download,
   MapPin,
   Printer,
   Search,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import { findProductForItem } from '../lib/productKey.js';
 import { normalizeStoreName } from '../lib/dispatchMatcher.js';
+import { buildOrdersCsvString, triggerTextFileDownload } from '../lib/exportHelpers.js';
 import {
   CourierBadge,
   DispatchBadge,
@@ -29,6 +32,7 @@ export function OverviewTab({
   products,
   onEditProduct,
   onTogglePacked,
+  onBulkTogglePacked,
   onOpenPrintToday,
   onUploadMore,
   onOpenSlaModal,
@@ -41,6 +45,10 @@ export function OverviewTab({
   const [paymentFilter, setPaymentFilter] = useState('ALL');
   const [showMissingLabels, setShowMissingLabels] = useState(false);
   const [showAllRows, setShowAllRows] = useState(false);
+  const [sortField, setSortField] = useState(null);
+  const [sortDir, setSortDir] = useState('asc');
+  const [selectedKeys, setSelectedKeys] = useState(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const orders = workspace?.orders || [];
   const missingLabelOrders = workspace?.missingLabelOrders || [];
@@ -173,10 +181,63 @@ export function OverviewTab({
     paymentFilter !== 'ALL' ||
     searchQuery.trim() !== '';
 
+  const rowKeyForOrder = (o) => `${o.batchId || ''}:${o.pageNumber}:${o.orderNo}`;
+
+  const sortedOrders = useMemo(() => {
+    if (!sortField) return filteredOrders;
+    const mult = sortDir === 'desc' ? -1 : 1;
+    return [...filteredOrders].sort((a, b) => {
+      if (sortField === 'qty') {
+        return ((a.totalQty || 1) - (b.totalQty || 1)) * mult;
+      }
+      if (sortField === 'status') {
+        return ((a.packed ? 1 : 0) - (b.packed ? 1 : 0)) * mult;
+      }
+      if (sortField === 'courier') {
+        return (a.courier || '').localeCompare(b.courier || '') * mult;
+      }
+      if (sortField === 'state') {
+        return (a.customerState || '').localeCompare(b.customerState || '') * mult;
+      }
+      if (sortField === 'pay') {
+        return (a.paymentMode || '').localeCompare(b.paymentMode || '') * mult;
+      }
+      const fa = a.items?.[0] || {};
+      const fb = b.items?.[0] || {};
+      const pa = findProductForItem(products, fa)?.nickname || fa.description || fa.sku || '';
+      const pb = findProductForItem(products, fb)?.nickname || fb.description || fb.sku || '';
+      return pa.localeCompare(pb) * mult;
+    });
+  }, [filteredOrders, sortField, sortDir, products]);
+
+  const toggleSort = (field) => {
+    if (sortField !== field) {
+      setSortField(field);
+      setSortDir('asc');
+    } else if (sortDir === 'asc') {
+      setSortDir('desc');
+    } else {
+      setSortField(null);
+      setSortDir('asc');
+    }
+  };
+
+  useEffect(() => {
+    setSelectedKeys(new Set());
+  }, [storeFilter, dispatchFilter, courierFilter, stateFilter, paymentFilter, orders.length]);
+
+  const selectedOrdersList = useMemo(
+    () => sortedOrders.filter((o) => selectedKeys.has(rowKeyForOrder(o))),
+    [sortedOrders, selectedKeys],
+  );
+
+  const allSelected =
+    sortedOrders.length > 0 && selectedOrdersList.length === sortedOrders.length;
+
   const visibleOrders =
-    showAllRows || filteredOrders.length <= 120
-      ? filteredOrders
-      : filteredOrders.slice(0, 120);
+    showAllRows || sortedOrders.length <= 120
+      ? sortedOrders
+      : sortedOrders.slice(0, 120);
 
   if (!workspace) return null;
 
@@ -765,28 +826,165 @@ export function OverviewTab({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              disabled={sortedOrders.length === 0}
+              onClick={() =>
+                triggerTextFileDownload(
+                  buildOrdersCsvString(sortedOrders, products),
+                  `meesho_orders_${new Date().toISOString().slice(0, 10)}.csv`,
+                )
+              }
+              title="Export visible orders to Excel / CSV"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface text-xs font-semibold text-ink-muted hover:text-ink hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
           </div>
         </div>
+
+        {selectedOrdersList.length > 0 && onBulkTogglePacked && (
+          <div className="px-4 py-2.5 bg-sage-soft border-b border-sage-border flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-sage-ink tabular-nums">
+              {selectedOrdersList.length} order(s) selected
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={async () => {
+                  setBulkBusy(true);
+                  try {
+                    await onBulkTogglePacked(selectedOrdersList, true);
+                    setSelectedKeys(new Set());
+                  } finally {
+                    setBulkBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-moss text-surface font-semibold hover:bg-moss-hover disabled:opacity-50 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Mark Packed
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={async () => {
+                  setBulkBusy(true);
+                  try {
+                    await onBulkTogglePacked(selectedOrdersList, false);
+                    setSelectedKeys(new Set());
+                  } finally {
+                    setBulkBusy(false);
+                  }
+                }}
+                className="px-3 py-1 rounded-lg border border-line-strong bg-surface text-ink font-semibold hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
+              >
+                Mark Unpacked
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedKeys(new Set())}
+                className="px-2 py-1 text-ink-muted hover:text-ink cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-surface-alt/65 border-b border-line text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
-                <th className="py-2.5 px-4">Product &amp; Store</th>
-                <th className="py-2.5 px-3">Qty / Variant</th>
-                <th className="py-2.5 px-3">Courier &amp; AWB</th>
-                <th className="py-2.5 px-3">State &amp; Sub-order ID</th>
-                <th className="py-2.5 px-3">Pay</th>
-                <th className="py-2.5 px-4 text-right">Status</th>
+                <th className="py-2.5 pl-4 pr-1 w-8">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    aria-label="Select all orders"
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedKeys(new Set(sortedOrders.map(rowKeyForOrder)));
+                      } else {
+                        setSelectedKeys(new Set());
+                      }
+                    }}
+                    className="rounded border-line-strong accent-sage cursor-pointer"
+                  />
+                </th>
+                <th className="py-2.5 px-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('product')}
+                    className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                  >
+                    Product &amp; Store
+                    <ArrowUpDown className="w-3 h-3 opacity-60" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('qty')}
+                    className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                  >
+                    Qty / Variant
+                    <ArrowUpDown className="w-3 h-3 opacity-60" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('courier')}
+                    className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                  >
+                    Courier &amp; AWB
+                    <ArrowUpDown className="w-3 h-3 opacity-60" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('state')}
+                    className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                  >
+                    State &amp; Sub-order ID
+                    <ArrowUpDown className="w-3 h-3 opacity-60" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('pay')}
+                    className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                  >
+                    Pay
+                    <ArrowUpDown className="w-3 h-3 opacity-60" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-4 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('status')}
+                    className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+                  >
+                    Status
+                    <ArrowUpDown className="w-3 h-3 opacity-60" />
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-sm">
               {visibleOrders.map((order, idx) => {
                 const first = order.items?.[0] || {};
                 const prod = findProductForItem(products, first);
+                const rKey = rowKeyForOrder(order);
+                const isChecked = selectedKeys.has(rKey);
                 return (
                   <tr
-                    key={`${order.batchId}-${order.pageNumber}-${order.orderNo}-${idx}`}
+                    key={`${rKey}-${idx}`}
                     className={
                       order.packed
                         ? 'bg-moss-soft/45'
@@ -795,7 +993,23 @@ export function OverviewTab({
                           : 'hover:bg-surface-hover/55'
                     }
                   >
-                    <td className="py-2.5 px-4">
+                    <td className="py-2.5 pl-4 pr-1">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        aria-label={`Select order ${order.orderNo}`}
+                        onChange={(e) => {
+                          setSelectedKeys((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(rKey);
+                            else next.delete(rKey);
+                            return next;
+                          });
+                        }}
+                        className="rounded border-line-strong accent-sage cursor-pointer"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
                       <div className="flex items-center gap-3 max-w-xs">
                         <ProductThumb
                           product={prod}
@@ -897,9 +1111,9 @@ export function OverviewTab({
                   </tr>
                 );
               })}
-              {filteredOrders.length === 0 && (
+              {sortedOrders.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-xs text-ink-subtle space-y-2">
+                  <td colSpan={7} className="py-10 text-center text-xs text-ink-subtle space-y-2">
                     <div>No matching orders</div>
                     {hasFilter && (
                       <button
@@ -922,17 +1136,17 @@ export function OverviewTab({
               )}
             </tbody>
           </table>
-          {filteredOrders.length > 120 && !showAllRows && (
+          {sortedOrders.length > 120 && !showAllRows && (
             <div className="px-4 py-3 border-t border-line bg-surface-alt/40 flex items-center justify-between text-xs">
               <span className="text-ink-subtle">
-                Showing first 120 of {filteredOrders.length} orders
+                Showing first 120 of {sortedOrders.length} orders
               </span>
               <button
                 type="button"
                 onClick={() => setShowAllRows(true)}
                 className="px-3 py-1 rounded-lg bg-sage text-surface font-semibold hover:bg-sage-hover cursor-pointer"
               >
-                Show All ({filteredOrders.length})
+                Show All ({sortedOrders.length})
               </button>
             </div>
           )}

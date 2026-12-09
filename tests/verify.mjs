@@ -22,6 +22,12 @@ import {
   parseSupabaseCredentials,
 } from '../src/lib/supabaseClient.js';
 import { dataService, DEFAULT_STORAGE_SETTINGS } from '../src/lib/dataService.js';
+import {
+  buildOrdersCsvString,
+  buildProductBackupJson,
+  buildRtoCsvString,
+  parseProductBackupJson,
+} from '../src/lib/exportHelpers.js';
 
 const TINY_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQI12P8z8BQz0AEYBxVSF8FABJAAwH6oL8SAAAAAElFTkSuQmCC';
@@ -559,6 +565,39 @@ Valmo
   });
   assert.deepEqual(liveSync.nextIds, ['new_day2_b', 'new_day2']);
   assert.deepEqual(liveSync.newlySyncedIds, ['new_day2_b']);
+
+  console.log('12. Testing Excel CSV export, formula-injection guard & Product JSON backup...');
+  const csvStr = buildOrdersCsvString(
+    [
+      {
+        ...parsed.orders[0],
+        customerName: '=CMD()',
+        items: [
+          { sku: 'rAzAhX1_', color: 'Black', size: 'Free Size', qty: 1 },
+          { sku: 'cgJ4J1sJ', color: 'Pink', size: 'Free Size', qty: 2 },
+        ],
+        totalQty: 3,
+      },
+    ],
+    products,
+  );
+  assert(csvStr.startsWith('\uFEFF"Store",'));
+  assert(csvStr.includes("\"'=CMD()\"") || csvStr.includes("'=CMD()"));
+  assert(csvStr.includes('rAzAhX1_ + cgJ4J1sJ'));
+
+  const rtoCsv = buildRtoCsvString([
+    { date: '2026-12-09', type: 'RTO', awb: 'VL123', sku: 'rAzAhX1_', qty: 1, condition: 'Resellable', note: 'test' },
+  ]);
+  assert(rtoCsv.startsWith('\uFEFF"Date",'));
+  assert(rtoCsv.includes('Resellable'));
+
+  const backupJson = buildProductBackupJson([
+    ...products,
+    { sku: 'BAD_IMG', imageDataUrl: 'javascript:alert(1)' },
+  ]);
+  const parsedBackup = parseProductBackupJson(backupJson);
+  assert.equal(parsedBackup[0].imageDataUrl, TINY_PNG_DATA_URL);
+  assert.equal(parsedBackup.find((p) => p.sku === 'BAD_IMG')?.imageDataUrl, '');
 
   console.log('ALL SUPABASE, MANIFEST, SLA, STORAGE SAVER, MULTI-STORE & PDF ENGINE TESTS PASSED!');
 }

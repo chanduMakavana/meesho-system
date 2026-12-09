@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   CalendarClock,
   CheckCircle2,
   ClipboardList,
   FileText,
   FileUp,
+  HelpCircle,
   History,
   Images,
   Layers,
@@ -16,6 +18,8 @@ import {
   QrCode,
   Sparkles,
   Upload,
+  User,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { getSupabaseClient } from './lib/supabaseClient.js';
@@ -38,8 +42,20 @@ import { PrintStudioTab } from './components/PrintStudioTab.jsx';
 import { PackScannerTab } from './components/PackScannerTab.jsx';
 import { ProductBankTab } from './components/ProductBankTab.jsx';
 import { HistoryTab } from './components/HistoryTab.jsx';
+import { AnalyticsTab } from './components/AnalyticsTab.jsx';
 import { ProductEditModal } from './components/ProductEditModal.jsx';
 import { SlaSyncModal } from './components/SlaSyncModal.jsx';
+import { AccountModal } from './components/AccountModal.jsx';
+import { HelpModal } from './components/HelpModal.jsx';
+
+const VALID_TABS = new Set(['overview', 'print', 'pack', 'products', 'history', 'analytics']);
+
+function readTabFromHash() {
+  if (typeof window === 'undefined') return 'overview';
+  const raw = (window.location.hash || '').replace(/^#/, '');
+  if (!raw || raw.startsWith('sla_sync=')) return 'overview';
+  return VALID_TABS.has(raw) ? raw : 'overview';
+}
 
 function getWorkspaceStorageKey(uid) {
   return `meesho_workspace_batches_v1_${uid || 'local'}`;
@@ -81,12 +97,29 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(() => Boolean(getSupabaseClient()));
   const [passwordRecovery, setPasswordRecovery] = useState(false);
 
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTabState] = useState(() => readTabFromHash());
+  const setActiveTab = useCallback((nextTab) => {
+    setActiveTabState(nextTab);
+    if (typeof window !== 'undefined') {
+      const current = window.location.hash || '';
+      if (!current.startsWith('#sla_sync=')) {
+        window.history.replaceState(null, '', `#${nextTab}`);
+      }
+    }
+  }, []);
   const [products, setProducts] = useState([]);
   const [batches, setBatches] = useState([]);
   const [activeBatchIds, setActiveBatchIds] = useState([]);
   const [slaMap, setSlaMap] = useState({});
+  const [inventoryMap, setInventoryMap] = useState({});
+  const [rtoLog, setRtoLog] = useState([]);
   const [showSlaModal, setShowSlaModal] = useState(false);
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
+  const [syncTick, setSyncTick] = useState(0);
   const workspaceInitRef = useRef(false);
   const autoCleanedRef = useRef(false);
   const knownBatchIdsRef = useRef(new Set());
@@ -112,6 +145,29 @@ export default function App() {
     const t = setTimeout(() => setToast(null), 4200);
     return () => clearTimeout(t);
   }, [toast]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      setSyncTick((n) => n + 1);
+      showToast('success', 'Internet restored — syncing data');
+    };
+    const onOffline = () => setIsOnline(false);
+    const onHashChange = () => {
+      const hash = window.location.hash || '';
+      if (!hash.startsWith('#sla_sync=')) {
+        setActiveTabState(readTabFromHash());
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, [showToast]);
 
   useEffect(() => {
     const supabase = getSupabaseClient();
@@ -156,6 +212,8 @@ export default function App() {
     activeBatchIdsRef.current = [];
     latestBatchTsRef.current = 0;
     setSlaMap(dataService.loadSlaMap(uid));
+    setInventoryMap(dataService.loadInventoryMap(uid));
+    setRtoLog(dataService.loadRtoLog(uid));
   }, [activeDataMode, uid]);
 
   const setAndPersistWorkspaceIds = useCallback(
@@ -251,7 +309,7 @@ export default function App() {
       },
     });
     return () => unsub();
-  }, [activeDataMode, uid, showToast]);
+  }, [activeDataMode, uid, showToast, syncTick]);
 
   const activeBatches = useMemo(() => {
     const idSet = new Set(activeBatchIds);
@@ -561,11 +619,69 @@ export default function App() {
     showToast('success', `Loaded ${todayIds.length} batch(es) from latest day`);
   };
 
-  const handleProductSaved = (updatedProduct) => {
-    setProducts((prev) =>
-      prev.map((p) => (p.id === updatedProduct.id ? updatedProduct : p)),
-    );
-    showToast('success', 'Product updated');
+  const handleProductSaved = (updatedProduct, isNewlyCreated = false) => {
+    setProducts((prev) => {
+      const exists = prev.some((p) => p.id === updatedProduct.id);
+      return exists
+        ? prev.map((p) => (p.id === updatedProduct.id ? updatedProduct : p))
+        : [updatedProduct, ...prev];
+    });
+    showToast('success', isNewlyCreated ? 'Product added' : 'Product updated');
+  };
+
+  const handleBulkTogglePacked = async (selectedOrders, packed) => {
+    if (!selectedOrders?.length) return;
+    try {
+      const res = await dataService.bulkToggleOrdersPacked({
+        mode: activeDataMode,
+        uid,
+        batches,
+        orders: selectedOrders,
+        packed,
+      });
+      if (res.batches) {
+        setBatches(res.batches);
+      } else if (res.updatedBatchesMap) {
+        setBatches((prev) => prev.map((b) => res.updatedBatchesMap.get(b.id) || b));
+      }
+      showToast(
+        'success',
+        `${selectedOrders.length} order(s) marked ${packed ? 'Packed' : 'Pending'}`,
+      );
+    } catch (err) {
+      showToast('error', err.message || 'Bulk update failed');
+    }
+  };
+
+  const handleImportProductsBackup = async (entries) => {
+    const res = await dataService.importProductsBackup({
+      mode: activeDataMode,
+      uid,
+      entries,
+      existingProducts: products,
+    });
+    if (res.products) setProducts(res.products);
+    showToast('success', `Restored ${res.importedCount} product(s) from backup`);
+  };
+
+  const handleDownloadOriginalPdf = async (batch) => {
+    try {
+      const bytes = await dataService.getPdfBytesForBatch(batch);
+      if (!bytes) {
+        throw new Error('Source PDF is not cached on this device or Cloud Storage.');
+      }
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = batch.filename || 'meesho-batch.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      showToast('error', err.message || 'Could not download original PDF');
+    }
   };
 
   const handleDeleteProduct = async (prod) => {
@@ -632,28 +748,32 @@ export default function App() {
 
   if (!activeDataMode || passwordRecovery) {
     return (
-      <AuthGate
-        recoveryMode={passwordRecovery}
-        onRecoveryComplete={(user) => {
-          setPasswordRecovery(false);
-          if (user) {
+      <>
+        <AuthGate
+          recoveryMode={passwordRecovery}
+          onRecoveryComplete={(user) => {
+            setPasswordRecovery(false);
+            if (user) {
+              setAuthUser(user);
+              setSessionMode('supabase');
+            }
+            showToast('success', 'Password successfully updated!');
+          }}
+          onEnterLocalMode={() => {
+            setPasswordRecovery(false);
+            localStorage.setItem('meesho_local_mode', '1');
+            setSessionMode('local');
+          }}
+          onAuthSuccess={(user) => {
+            setPasswordRecovery(false);
+            localStorage.removeItem('meesho_local_mode');
             setAuthUser(user);
             setSessionMode('supabase');
-          }
-          showToast('success', 'Password successfully updated!');
-        }}
-        onEnterLocalMode={() => {
-          setPasswordRecovery(false);
-          localStorage.setItem('meesho_local_mode', '1');
-          setSessionMode('local');
-        }}
-        onAuthSuccess={(user) => {
-          setPasswordRecovery(false);
-          localStorage.removeItem('meesho_local_mode');
-          setAuthUser(user);
-          setSessionMode('supabase');
-        }}
-      />
+          }}
+          onOpenHelp={() => setShowHelpModal(true)}
+        />
+        {showHelpModal && <HelpModal onClose={() => setShowHelpModal(false)} />}
+      </>
     );
   }
 
@@ -679,6 +799,7 @@ export default function App() {
       badge: batches.length > 0 ? batches.length : null,
       needsBatch: false,
     },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3, needsBatch: false },
   ];
 
   return (
@@ -703,7 +824,12 @@ export default function App() {
     >
       <header className="bg-surface border-b border-line sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowAccountModal(true)}
+            title="Account Profile & Cloud Storage"
+            className="flex items-center gap-3 min-w-0 text-left rounded-xl px-1.5 py-1 -mx-1.5 hover:bg-surface-hover/70 cursor-pointer transition-colors"
+          >
             <div className="w-9 h-9 rounded-lg bg-sage text-surface flex items-center justify-center shrink-0">
               <Package className="w-5 h-5" />
             </div>
@@ -723,7 +849,7 @@ export default function App() {
                 </span>
               </div>
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
@@ -751,6 +877,15 @@ export default function App() {
                   </>
                 )}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAccountModal(true)}
+              title="Profile & Storage Settings"
+              aria-label="Profile & Storage Settings"
+              className="p-2 rounded-lg border border-line-strong text-ink-muted hover:bg-surface-hover hover:text-ink cursor-pointer hidden sm:inline-flex"
+            >
+              <User className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -807,7 +942,20 @@ export default function App() {
         </nav>
       </header>
 
-      {activeBatches.length > 0 && activeTab !== 'products' && activeTab !== 'history' && (
+      {!isOnline && (
+        <div className="bg-ochre-soft border-b border-ochre-border text-ochre-ink text-xs py-1.5 px-4 flex items-center justify-center gap-2 font-medium">
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Internet connection band hai — offline cached view dikh rahi hai; network aate hi cloud
+            sync update ho jayega.
+          </span>
+        </div>
+      )}
+
+      {activeBatches.length > 0 &&
+        activeTab !== 'products' &&
+        activeTab !== 'history' &&
+        activeTab !== 'analytics' && (
         <div className="bg-surface/85 border-b border-line">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-subtle mr-1">
@@ -883,7 +1031,10 @@ export default function App() {
           <div className="bg-surface border border-line rounded-xl p-12 text-center text-ink-muted text-sm">
             Loading orders...
           </div>
-        ) : !hasWorkspaceOrders && activeTab !== 'products' && activeTab !== 'history' ? (
+        ) : !hasWorkspaceOrders &&
+          activeTab !== 'products' &&
+          activeTab !== 'history' &&
+          activeTab !== 'analytics' ? (
           <div
             className={`bg-surface border-2 border-dashed rounded-2xl p-8 sm:p-10 text-center max-w-2xl mx-auto mt-6 transition-colors ${
               dragOver ? 'border-sage bg-sage-soft' : 'border-line-strong'
@@ -942,6 +1093,7 @@ export default function App() {
                 products={products}
                 onEditProduct={handleEditProductOrItem}
                 onTogglePacked={handleTogglePacked}
+                onBulkTogglePacked={handleBulkTogglePacked}
                 onOpenPrintToday={() => {
                   setPrintInitialConfig({
                     dispatchFilter: workspace.hasSlaData
@@ -978,7 +1130,10 @@ export default function App() {
               <ProductBankTab
                 products={products}
                 onEditProduct={setEditingProduct}
+                onAddNewProduct={() => setEditingProduct({ isNew: true })}
+                onImportProductsBackup={handleImportProductsBackup}
                 onDeleteProduct={handleDeleteProduct}
+                onError={(msg) => showToast('error', msg)}
               />
             )}
             {activeTab === 'history' && (
@@ -996,12 +1151,51 @@ export default function App() {
                 }}
                 onCombineToday={handleCombineToday}
                 onRenameStore={handleRenameBatchStore}
+                onDownloadOriginalPdf={handleDownloadOriginalPdf}
                 onDeleteBatch={handleDeleteBatch}
+              />
+            )}
+            {activeTab === 'analytics' && (
+              <AnalyticsTab
+                uid={uid}
+                batches={batches}
+                products={products}
+                inventoryMap={inventoryMap}
+                rtoLog={rtoLog}
+                onUpdateInventoryMap={setInventoryMap}
+                onUpdateRtoLog={setRtoLog}
+                onEditProduct={setEditingProduct}
+                onToast={showToast}
               />
             )}
           </>
         )}
       </main>
+
+      <footer className="border-t border-line bg-surface/65 py-3 px-4 sm:px-6 text-xs text-ink-subtle">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Meesho Seller System · {activeDataMode === 'supabase' ? 'Cloud Sync Active' : 'Offline Mode'}
+          </span>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setShowAccountModal(true)}
+              className="hover:text-ink cursor-pointer"
+            >
+              Account &amp; Storage
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowHelpModal(true)}
+              className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+              Help &amp; Shortcuts
+            </button>
+          </div>
+        </div>
+      </footer>
 
       {editingProduct && (
         <ProductEditModal
@@ -1026,6 +1220,26 @@ export default function App() {
           onClose={() => setShowSlaModal(false)}
         />
       )}
+
+      {showAccountModal && (
+        <AccountModal
+          mode={activeDataMode}
+          uid={uid}
+          authUser={authUser}
+          products={products}
+          batches={batches}
+          onClose={() => setShowAccountModal(false)}
+          onProfileUpdated={(updatedUser) => setAuthUser(updatedUser)}
+          onBatchesUpdated={(nextBatches) => setBatches(nextBatches)}
+          onSyncNow={() => {
+            setSyncTick((n) => n + 1);
+            showToast('success', 'Cloud sync triggered');
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {showHelpModal && <HelpModal onClose={() => setShowHelpModal(false)} />}
 
       {toast && (
         <div

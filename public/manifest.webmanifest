@@ -1,0 +1,17 @@
+{
+  "name": "Meesho Seller System",
+  "short_name": "Meesho OMS",
+  "description": "Multi-store Meesho order packing, product photos, SLA dispatch matching & thermal label printing.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F2F0EB",
+  "theme_color": "#356859",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

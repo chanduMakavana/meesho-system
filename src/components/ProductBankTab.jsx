@@ -1,11 +1,25 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ImageOff, Search, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, ImageOff, Plus, Search, Trash2, Upload } from 'lucide-react';
+import {
+  buildProductBackupJson,
+  parseProductBackupJson,
+  triggerTextFileDownload,
+} from '../lib/exportHelpers.js';
 import { ProductThumb } from './BadgeHelpers.jsx';
 
-export function ProductBankTab({ products, onEditProduct, onDeleteProduct }) {
+export function ProductBankTab({
+  products,
+  onEditProduct,
+  onAddNewProduct,
+  onImportProductsBackup,
+  onDeleteProduct,
+  onError,
+}) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('ALL');
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const importRef = useRef(null);
 
   useEffect(() => {
     if (!confirmDeleteId) return undefined;
@@ -68,6 +82,70 @@ export function ProductBankTab({ products, onEditProduct, onDeleteProduct }) {
               </button>
             ))}
           </div>
+
+          {onAddNewProduct && (
+            <button
+              type="button"
+              onClick={onAddNewProduct}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sage text-surface text-xs font-semibold hover:bg-sage-hover cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add SKU
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={products.length === 0}
+            onClick={() =>
+              triggerTextFileDownload(
+                buildProductBackupJson(products),
+                `meesho_product_photos_${new Date().toISOString().slice(0, 10)}.json`,
+                'application/json;charset=utf-8;',
+              )
+            }
+            title="Download all product photos & nicknames as JSON backup"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface text-xs font-semibold text-ink-muted hover:text-ink hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Backup
+          </button>
+
+          {onImportProductsBackup && (
+            <>
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => importRef.current?.click()}
+                title="Restore product photos from JSON backup"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface text-xs font-semibold text-ink-muted hover:text-ink hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {importing ? 'Importing...' : 'Restore'}
+              </button>
+              <input
+                ref={importRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setImporting(true);
+                  try {
+                    const txt = await file.text();
+                    const entries = parseProductBackupJson(txt);
+                    await onImportProductsBackup(entries);
+                  } catch (err) {
+                    onError?.(err.message || 'Could not import backup JSON.');
+                  } finally {
+                    setImporting(false);
+                  }
+                }}
+              />
+            </>
+          )}
         </div>
       </div>
 
